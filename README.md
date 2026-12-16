@@ -31,7 +31,7 @@ exert serve --stdio                                 # Strict JSON-RPC 2.0 stdio 
 ```
 
 - **Optional Admin UI Addon:** Build `admin.min.html` via `make size` (or download from GitHub Releases) and place it next to the binary or pass `EXERT_UI_FILE=/path/to/admin.min.html`.
-- **Zero-Dep OTLP Telemetry:** Set `OTEL_EXPORTER_OTLP_ENDPOINT=[http://127.0.0.1:4318](http://127.0.0.1:4318)` to stream traces, logs, and metrics alongside the built-in `/admin/sse` ring buffer.
+- **Zero-Dep OTLP Telemetry:** Set `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` to stream traces, logs, and metrics alongside the built-in `/admin/sse` ring buffer.
 
 ## Cargo Features
 
@@ -187,8 +187,8 @@ exert serve --stdio                                 # Strict JSON-RPC 2.0 stdio 
 <!-- bench-exert-core.md -->
 | Workload | Throughput | Elapsed | Detail |
 | :--- | ---: | ---: | :--- |
-| 1. Parse + Kahn validate (401 nodes x 50) | `267 runs/s` | `187.10 ms` | `fp=e8167369` |
-| 2. Two-phase FSA step (2000 transitions) | `84,182 steps/s` | `23.76 ms` | `gates+effects=2` |
+| 1. Parse + Kahn validate (401 nodes x 50) | `222 runs/s` | `225.06 ms` | `fp=e8167369` |
+| 2. Two-phase FSA step (2000 transitions) | `72,082 steps/s` | `27.75 ms` | `gates+effects=2` |
 <!-- /bench-exert-core.md -->
 
 Full quality gates and test audit matrix live in [`QUALITY.md`](./QUALITY.md).

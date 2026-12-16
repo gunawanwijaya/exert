@@ -1,0 +1,6 @@
+{"$schema":"../../schemas/exert.v1.json","kind":"meta","root":"."}
+{"kind":"fact","id":"facts","default":{"version":"0.5.0","tests_ok":true,"artifact_bytes":120000},"desc":"Release candidate facts"}
+{"kind":"gate","id":"gate.tests","cmd":["sh","-c","printf '{\"data\":{\"ok\":true}}\n'"],"desc":"Verify test suite status"}
+{"kind":"tool","id":"tool.notify","cmd":["sh","-c","printf '{\"data\":{\"notified\":true}}\n'"],"desc":"Emit Phase-2 transition notification"}
+{"kind":"edge","id":"edge.start_review","from":"draft","on":"submit","to":"review","gates":["gate.tests"],"effects":["tool.notify"]}
+{"kind":"edge","id":"edge.approve","from":"review","on":"approve","to":"released","gates":[],"effects":["tool.notify"]}

@@ -47,5 +47,11 @@ jobs:
       - name: Run full dogfooding gate (X01..X08)
         run: make test && make size && make check && ./target/release-fast/exert
 
+      - name: Run examples smoke suite (CLI, Rust lib, WASM)
+        run: |
+          ./examples/cli-fsa/run.sh ./target/release-fast/exert
+          cargo run --quiet --manifest-path examples/rust-lib/Cargo.toml
+          node examples/wasm-node/run.mjs
+
       - name: Verify crates.io library package
         run: cargo publish --dry-run --locked

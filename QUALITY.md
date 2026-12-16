@@ -64,8 +64,8 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- bench-exert-core.md -->
 | Workload | Throughput | Elapsed | Detail |
 | :--- | ---: | ---: | :--- |
-| 1. Parse + Kahn validate (401 nodes x 50) | `267 runs/s` | `187.10 ms` | `fp=e8167369` |
-| 2. Two-phase FSA step (2000 transitions) | `84,182 steps/s` | `23.76 ms` | `gates+effects=2` |
+| 1. Parse + Kahn validate (401 nodes x 50) | `222 runs/s` | `225.06 ms` | `fp=e8167369` |
+| 2. Two-phase FSA step (2000 transitions) | `72,082 steps/s` | `27.75 ms` | `gates+effects=2` |
 <!-- /bench-exert-core.md -->
 
 ## 4. Core Unit Test Matrix (`unit-exert-core.md`)
