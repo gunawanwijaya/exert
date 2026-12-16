@@ -1,0 +1,22 @@
+{"$schema":"./schemas/exert.v1.json","kind":"meta","root":"."}
+{"kind":"fact","id":"cfg_dirs","default":{"bundle":"target/.cache/exert/bundle","frag":"target/.cache/exert/fragments"},"desc":"Cache directories for release bundles and living-doc fragments"}
+{"kind":"fact","id":"cfg_cov","default":{"core_lines":90.0,"total_lines":80.0,"total_funcs":80.0},"desc":"Minimum coverage thresholds (%) for Sans-I/O core and overall crate"}
+{"kind":"fact","id":"cfg_def_sources","default":["src/**/*.rs"],"desc":"Public Rust source files indexed into doc-definitions-exert.md"}
+{"kind":"fact","id":"cfg_budgets","default":["exert-cli|`exert` (release CLI)|target/release/exert|exert|2000000","exert-wasm|`exert.wasm` (`wasm32` `ffi`)|target/wasm32-unknown-unknown/release/exert.wasm|exert.wasm|350000"],"desc":"Artifact raw size budgets (name|label|src|out|max_bytes)"}
+{"kind":"tool","id":"x03.size","cmd":["target/.cache/exert/bin/tool","size","--bundle-dir","$cfg_dirs.bundle","--frag-dir","$cfg_dirs.frag","--budgets","...$cfg_budgets"],"desc":"Build release/wasm/web artifacts and enforce raw size budgets"}
+{"kind":"tool","id":"x04.cov","cmd":["target/.cache/exert/bin/tool","cov","--core-lines","$cfg_cov.core_lines","--total-lines","$cfg_cov.total_lines","--total-funcs","$cfg_cov.total_funcs"],"desc":"Verify llvm-cov line and function coverage floors"}
+{"kind":"gate","id":"x01.deps_and_unsafe","cmd":["sh","-c","rustc --edition 2024 -O scripts/tool.rs -o target/.cache/exert/bin/tool && target/.cache/exert/bin/tool x01"],"desc":"Enforce lite 2-dep ceiling, no_std build, and unsafe quarantine to src/unsafe_*.rs"}
+{"kind":"gate","id":"x02.sans_io_purity","cmd":["target/.cache/exert/bin/tool","x02"],"desc":"Forbid std::fs/net/process/env inside lite core modules"}
+{"kind":"gate","id":"x04.unit_and_bench","cmd":["cargo","test","--all-features","--quiet"],"desc":"Run core unit tests and generate bench-exert-core.md fragment"}
+{"kind":"gate","id":"x05.fmt_clippy_doc","cmd":["target/.cache/exert/bin/tool","x05"],"desc":"Enforce LF line endings, cargo fmt, clippy -D warnings, and rustdoc -D warnings"}
+{"kind":"gate","id":"x05.web_lint_tsc","cmd":["sh","-c","if [ -d web/node_modules ]; then npm --prefix web run lint && npm --prefix web run typecheck && npm --prefix web test && npm --prefix web run bench; fi"],"desc":"Run Biome lint and TypeScript checkJs on web/ when node_modules is installed"}
+{"kind":"gate","id":"x07.clean_root","cmd":["target/.cache/exert/bin/tool","x07"],"desc":"Keep all ephemeral caches inside target/.cache/exert/"}
+{"kind":"gate","id":"x08.living_docs","cmd":["target/.cache/exert/bin/tool","sync","--frag-dir","$cfg_dirs.frag","--sources","...$cfg_def_sources"],"desc":"Verify README.md and QUALITY.md markers match target/.cache/exert/fragments/*.md"}
+{"kind":"decision","id":"adr.001","title":"Single-crate v0.5.0 Sans-I/O architecture","reason":"Replace dual crates and built-in regex/CSV DSLs with a single serde+serde_json DAG/FSA core and external cmd/op handlers","ts":"2026-12-15"}
+{"kind":"edge","id":"edge.fast_verify","from":"dev","on":"fast_verify","to":"checked","gates":[]}
+{"kind":"edge","id":"edge.pre_commit","from":"dev","on":"pre_commit","to":"verified","gates":["x04.unit_and_bench"]}
+{"kind":"acl","id":"role.admin","allow":["admin:*","mcp:*"]}
+{"kind":"acl","id":"role.agent","allow":["mcp:rpc","mcp:sse","mcp:session"]}
+{"kind":"acl","id":"role.viewer","allow":["admin:read"]}
+{"kind":"actor","id":"actor.maintainer","roles":["role.admin"],"kdf_env":"EXERT_ADMIN_KDF","enabled":false}
+{"kind":"actor","id":"actor.mcp_agent","roles":["role.agent"],"token_env":"EXERT_MCP_TOKEN_SHA256","enabled":false}

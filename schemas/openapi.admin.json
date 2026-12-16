@@ -1,0 +1,187 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "exert Admin & FSA Workbench API",
+    "version": "0.5.0"
+  },
+  "paths": {
+    "/admin/canon": {
+      "get": {
+        "operationId": "adminGetCanon",
+        "summary": "Read the active canon fingerprint, CSRF token, workspace name, and raw JSONL files.",
+        "x-exert-acl": "admin:read",
+        "security": [{ "cookieAuth": [] }, { "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Success", "content": { "application/json": { "schema": { "type": "object", "required": ["data"], "properties": { "data": { "$ref": "#/components/schemas/CanonRes" } } } } } },
+          "401": { "description": "Unauthorized", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EnvelopeErrors" } } } },
+          "403": { "description": "Forbidden", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EnvelopeErrors" } } } }
+        }
+      }
+    },
+    "/admin/fs": {
+      "get": {
+        "operationId": "adminListFs",
+        "summary": "List downward directory metadata inside the workspace root while respecting `0600` permission bits.",
+        "x-exert-acl": "admin:read",
+        "security": [{ "cookieAuth": [] }, { "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Success", "content": { "application/json": { "schema": { "type": "object", "required": ["data"], "properties": { "data": { "$ref": "#/components/schemas/FsListRes" } } } } } },
+          "401": { "description": "Unauthorized", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EnvelopeErrors" } } } },
+          "403": { "description": "Forbidden", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EnvelopeErrors" } } } }
+        }
+      }
+    },
+    "/admin/login": {
+      "post": {
+        "operationId": "adminLogin",
+        "summary": "Authenticate a human actor with Argon2id and set an HttpOnly session cookie.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LoginReq" } } } },
+        "responses": {
+          "200": { "description": "Success", "content": { "application/json": { "schema": { "type": "object", "required": ["data"], "properties": { "data": { "$ref": "#/components/schemas/AuthMeRes" } } } } } },
+          "400": { "description": "Bad Request", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EnvelopeErrors" } } } },
+          "401": { "description": "Unauthorized", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EnvelopeErrors" } } } }
+        }
+      }
+    },
+    "/admin/logout": {
+      "post": {
+        "operationId": "adminLogout",
+        "summary": "Clear the active HttpOnly session cookie.",
+        "security": [{ "cookieAuth": [] }, { "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Success", "content": { "application/json": { "schema": { "type": "object", "required": ["data"], "properties": { "data": { "$ref": "#/components/schemas/LogoutRes" } } } } } },
+          "401": { "description": "Unauthorized", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EnvelopeErrors" } } } }
+        }
+      }
+    },
+    "/admin/me": {
+      "get": {
+        "operationId": "adminMe",
+        "summary": "Inspect the current authenticated actor, assigned roles, and CSRF token.",
+        "security": [{ "cookieAuth": [] }, { "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Success", "content": { "application/json": { "schema": { "type": "object", "required": ["data"], "properties": { "data": { "$ref": "#/components/schemas/AuthMeRes" } } } } } },
+          "401": { "description": "Unauthorized", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EnvelopeErrors" } } } }
+        }
+      }
+    },
+    "/admin/openapi.json": {
+      "get": {
+        "operationId": "adminOpenApi",
+        "summary": "Serve the generated OpenAPI 3.1.0 specification for `/admin/*`.",
+        "responses": {
+          "200": { "description": "Success", "content": { "application/json": { "schema": { "type": "object" } } } }
+        }
+      }
+    },
+    "/admin/probe": {
+      "post": {
+        "operationId": "adminProbe",
+        "summary": "Evaluate Phase-1 FSA transition guards from a state without executing effects.",
+        "x-exert-acl": "probe:*",
+        "security": [{ "cookieAuth": [] }, { "bearerAuth": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProbeReq" } } } },
+        "responses": {
+          "200": { "description": "Success", "content": { "application/json": { "schema": { "type": "object", "required": ["data"], "properties": { "data": {} } } } } },
+          "400": { "description": "Bad Request", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EnvelopeErrors" } } } },
+          "401": { "description": "Unauthorized", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EnvelopeErrors" } } } },
+          "403": { "description": "Forbidden", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EnvelopeErrors" } } } }
+        }
+      }
+    },
+    "/admin/save": {
+      "post": {
+        "operationId": "adminSaveCanon",
+        "summary": "Validate and atomically save the primary `.exert.jsonl` file with fingerprint CAS.",
+        "x-exert-acl": "admin:save",
+        "security": [{ "cookieAuth": [] }, { "bearerAuth": [] }],
+        "parameters": [{ "name": "X-Exert-Csrf", "in": "header", "required": false, "schema": { "type": "string" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SaveCanonReq" } } } },
+        "responses": {
+          "200": { "description": "Success", "content": { "application/json": { "schema": { "type": "object", "required": ["data"], "properties": { "data": { "$ref": "#/components/schemas/SaveCanonRes" } } } } } },
+          "400": { "description": "Bad Request", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EnvelopeErrors" } } } },
+          "401": { "description": "Unauthorized", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EnvelopeErrors" } } } },
+          "403": { "description": "Forbidden", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EnvelopeErrors" } } } }
+        }
+      }
+    },
+    "/admin/step": {
+      "post": {
+        "operationId": "adminStep",
+        "summary": "Execute an FSA state transition (Phase-1 guard gates + Phase-2 effect tools).",
+        "x-exert-acl": "step:*",
+        "security": [{ "cookieAuth": [] }, { "bearerAuth": [] }],
+        "parameters": [{ "name": "X-Exert-Csrf", "in": "header", "required": false, "schema": { "type": "string" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/StepReq" } } } },
+        "responses": {
+          "200": { "description": "Success", "content": { "application/json": { "schema": { "type": "object", "required": ["data"], "properties": { "data": {} } } } } },
+          "400": { "description": "Bad Request", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EnvelopeErrors" } } } },
+          "401": { "description": "Unauthorized", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EnvelopeErrors" } } } },
+          "403": { "description": "Forbidden", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EnvelopeErrors" } } } }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "cookieAuth": { "type": "apiKey", "in": "cookie", "name": "exert_session" },
+      "bearerAuth": { "type": "http", "scheme": "bearer" }
+    },
+    "schemas": {
+      "ExertError": { "type": "object", "required": ["code", "msg"], "properties": { "code": { "type": "string" }, "id": { "type": "string" }, "msg": { "type": "array", "items": { "type": "string" } }, "detail": {} } },
+      "EnvelopeErrors": { "type": "object", "required": ["errors"], "properties": { "errors": { "type": "array", "items": { "$ref": "#/components/schemas/ExertError" } } } },
+      "LoginReq": { "type": "object", "description": "Human login credentials for `POST /admin/login`.", "required": ["actor", "password"], "properties": {
+          "actor": {"type":"string","description":"Active actor identifier declared in `.exert.jsonl`."},
+          "password": {"type":"string","description":"Plaintext password verified against the actor's Argon2id PHC string in `.exert.env`."}
+        } },
+      "AuthMeRes": { "type": "object", "description": "Authenticated principal snapshot returned by `/admin/login` and `/admin/me`.", "required": ["actor", "roles", "csrf", "auth_required"], "properties": {
+          "actor": {"type":"string","description":"Active actor identifier (or `local.dev` when no actors are configured)."},
+          "roles": {"type":"array","items":{"type":"string"},"description":"Assigned ACL role identifiers."},
+          "csrf": {"type":"string","description":"Server CSRF token required on cookie-authenticated mutations."},
+          "auth_required": {"type":"boolean","description":"Whether strict actor authentication is active on this canon."}
+        } },
+      "LogoutRes": { "type": "object", "description": "Logout confirmation payload returned by `POST /admin/logout`.", "required": ["ok"], "properties": {
+          "ok": {"type":"boolean","description":"Always `true` once the clear-cookie header is issued."}
+        } },
+      "CanonRes": { "type": "object", "description": "Active canon snapshot returned by `GET /admin/canon`.", "required": ["fingerprint", "csrf", "workspace", "primary_file", "files"], "properties": {
+          "fingerprint": {"type":"string","description":"Deterministic 64-bit FNV-1a hex fingerprint of loaded sources."},
+          "csrf": {"type":"string","description":"Server CSRF token for subsequent save/step requests."},
+          "workspace": {"type":"string","description":"Resolved workspace directory basename containing the primary canon."},
+          "primary_file": {"type":"string","description":"Primary editable `.exert.jsonl` path on disk."},
+          "files": {"type":"object","additionalProperties":{"type":"string"},"description":"Raw UTF-8 source buffers loaded into the hub keyed by file path."}
+        } },
+      "FsEntry": { "type": "object", "description": "One metadata-only filesystem entry inside the workspace root (`GET /admin/fs`).", "required": ["name", "path", "is_dir", "size", "mode", "modified", "readable"], "properties": {
+          "name": {"type":"string","description":"Basename of the file or directory."},
+          "path": {"type":"string","description":"Workspace-relative slash-normalized path."},
+          "is_dir": {"type":"boolean","description":"`true` when the entry is a directory that can be explored downward."},
+          "size": {"type":"integer","description":"Raw byte length (`0` for directories)."},
+          "mode": {"type":"string","description":"Octal Unix permission string (e.g. `\"0644\"`, `\"0600\"`)."},
+          "modified": {"type":"integer","description":"Last modification timestamp in Unix seconds."},
+          "readable": {"type":"boolean","description":"`false` when mode lacks group-read (`0600`) or entry is secret/locked."}
+        } },
+      "FsListRes": { "type": "object", "description": "Sandboxed downward directory listing returned by `GET /admin/fs`.", "required": ["workspace", "dir", "entries"], "properties": {
+          "workspace": {"type":"string","description":"Resolved workspace directory basename."},
+          "dir": {"type":"string","description":"Workspace-relative directory currently listed (`\"\"` at workspace root)."},
+          "entries": {"type":"array","items":{"$ref":"#/components/schemas/FsEntry"},"description":"Sorted entries (directories first, then files)."}
+        } },
+      "SaveCanonReq": { "type": "object", "description": "Atomic canon replacement request for `POST /admin/save`.", "required": ["fingerprint", "content"], "properties": {
+          "fingerprint": {"type":"string","description":"Expected FNV-1a fingerprint for compare-and-swap concurrency control."},
+          "content": {"type":"string","description":"Replacement UTF-8 `.exert.jsonl` content."}
+        } },
+      "SaveCanonRes": { "type": "object", "description": "Updated fingerprint returned by `POST /admin/save`.", "required": ["fingerprint"], "properties": {
+          "fingerprint": {"type":"string","description":"New FNV-1a hex fingerprint after reload."}
+        } },
+      "ProbeReq": { "type": "object", "description": "Phase-1 read-only FSA transition probe payload for `POST /admin/probe`.", "required": ["state"], "properties": {
+          "state": {"type":"string","description":"Current FSA state name to probe outgoing edges from."},
+          "event": {"type":"string","description":"Optional single event filter."},
+          "facts": {"type":"object","additionalProperties":{},"description":"Runtime input fact bindings."}
+        } },
+      "StepReq": { "type": "object", "description": "Phase-1 + Phase-2 FSA transition payload for `POST /admin/step`.", "required": ["state", "event"], "properties": {
+          "state": {"type":"string","description":"Current FSA state name."},
+          "event": {"type":"string","description":"Event name to fire."},
+          "dry_run": {"type":"boolean","description":"Evaluate Phase-1 guard gates only without running Phase-2 effects."},
+          "facts": {"type":"object","additionalProperties":{},"description":"Runtime input fact bindings."}
+        } }
+    }
+  }
+}

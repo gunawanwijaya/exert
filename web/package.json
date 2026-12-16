@@ -1,0 +1,19 @@
+{
+  "name": "exert-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint": "biome check .",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test admin/z_unit.test.mjs",
+    "bench": "node --test admin/z_bench.test.mjs"
+  },
+  "dependencies": {
+    "lmnop": "^0.5.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.0.0",
+    "esbuild": "^0.28.0",
+    "typescript": "^5.8.0"
+  }
+}

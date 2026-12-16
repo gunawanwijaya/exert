@@ -1,24 +1,46 @@
-[workspace]
-resolver = "3"
-default-members = ["crates/exert", "crates/exert-mcp"]
-members = ["crates/exert", "crates/exert-mcp"]
-exclude = ["examples/rust"]
-
-[workspace.package]
-version = "0.4.0"
+[package]
+name = "exert"
+version = "0.5.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/gunawanwijaya/exert"
+description = "Deterministic DAG rule engine, two-phase FSA orchestrator, and MCP gateway"
+include = ["src/**", "schemas/**", "Cargo.toml", "LICENSE", "README.md"]
+
+[lib]
+name = "exert"
+path = "src/lib.rs"
+# crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "exert"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[features]
+default = ["std", "cmd", "cli", "mcp", "conv"]
+lite = []
+std = ["lite", "serde/std", "serde_json/std"]
+ffi = ["std"]
+cmd = ["std"]
+cli = ["std", "cmd"]
+mcp = ["std", "cmd", "dep:argon2", "dep:hmac", "dep:sha2"]
+conv = ["lite", "dep:roxmltree"]
+
+[dependencies]
+serde = { version = "1.0", default-features = false, features = ["derive", "alloc"] }
+serde_json = { version = "1.0", default-features = false, features = ["alloc"] }
+roxmltree = { version = "0.21", default-features = false, optional = true }
+argon2 = { version = "0.5", features = ["std"], optional = true }
+hmac = { version = "0.12", optional = true }
+sha2 = { version = "0.10", optional = true }
 
 [profile.release]
 opt-level = "z"
 lto = true
 codegen-units = 1
-strip = true
-
-[profile.release-wasm]
-inherits = "release"
 panic = "abort"
+strip = "symbols"
 
 [profile.release-fast]
 inherits = "release"
@@ -26,6 +48,5 @@ lto = false
 codegen-units = 16
 strip = false
 
-[workspace.lints.clippy]
-too_many_lines = "warn"
-cognitive_complexity = "warn"
+[lints.clippy]
+all = "warn"

@@ -6,231 +6,100 @@ on:
       - "v*"
 
 permissions:
-  contents: read
-
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
+  contents: write
 
 env:
   CARGO_TERM_COLOR: never
   NO_COLOR: "1"
 
 jobs:
-  verify:
-    name: verify freshness, laws, UI & rustdoc
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Cache Cargo, UI & target
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            .cache/bin/
-            .cache/ui/
-            target/
-          key: ${{ runner.os }}-release-fast-${{ hashFiles('**/Cargo.lock', 'Makefile', 'crates/**') }}
-          restore-keys: |
-            ${{ runner.os }}-release-fast-
-            ${{ runner.os }}-exert-mcp-lint-
-            ${{ runner.os }}-cargo-
-
-      - name: Verify freshness of actions, tools & dependencies
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          sh .github/scripts/check-freshness.sh
-
-      - name: Pack UI, run canon law/ratchet gates & check conformance (release-fast)
-        run: |
-          make ui "$GITHUB_WORKSPACE/.cache/bin/biome"
-          make build
-          ./target/release-fast/exert-mcp check .exert-mcp.jsonl --ci
-          ./target/release-fast/exert-mcp check .exert-mcp-web.jsonl --ci
-          make check-conformance
-
-      - name: Build rustdoc with warnings denied
-        env:
-          RUSTDOCFLAGS: "-D warnings"
-        run: |
-          cargo doc --workspace --no-deps
-          tar -czf exert-rustdoc.tar.gz -C target/doc .
-
-      - name: Upload verified UI & rustdoc
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: verified-common
-          path: |
-            exert-rustdoc.tar.gz
-            .cache/ui/exert-mcp-dashboard.html
-          retention-days: 7
-
-  release-artifacts:
-    name: build (${{ matrix.artifact_name }})
-    needs: [verify]
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Desktop / Server OSes (exert CLI + exert-mcp server + shared C ABI library + dashboard HTML)
           - os: ubuntu-latest
-            rust_target: x86_64-unknown-linux-gnu
-            kind: host-unix
-            artifact_name: exert-x86_64-unknown-linux-gnu
-          - os: ubuntu-24.04-arm
-            rust_target: aarch64-unknown-linux-gnu
-            kind: host-unix
-            artifact_name: exert-aarch64-unknown-linux-gnu
-          - os: macos-13
-            rust_target: x86_64-apple-darwin
-            kind: host-unix
-            artifact_name: exert-x86_64-apple-darwin
+            target: x86_64-unknown-linux-gnu
+            bin: exert
+            ext: ""
           - os: macos-latest
-            rust_target: aarch64-apple-darwin
-            kind: host-unix
-            artifact_name: exert-aarch64-apple-darwin
+            target: aarch64-apple-darwin
+            bin: exert
+            ext: ""
           - os: windows-latest
-            rust_target: x86_64-pc-windows-msvc
-            kind: host-windows
-            artifact_name: exert-x86_64-pc-windows-msvc
-          - os: windows-latest
-            rust_target: aarch64-pc-windows-msvc
-            kind: host-windows
-            artifact_name: exert-aarch64-pc-windows-msvc
-
-          # WebAssembly core ABI
-          - os: ubuntu-latest
-            rust_target: wasm32-unknown-unknown
-            kind: wasm-core
-            artifact_name: exert-wasm32-unknown-unknown
-
-          # Microcontrollers (no_std bare-metal C staticlib + Rust rlib)
-          - os: ubuntu-latest
-            rust_target: thumbv6m-none-eabi
-            kind: mcu-core
-            artifact_name: exert-mcu-thumbv6m-none-eabi
-          - os: ubuntu-latest
-            rust_target: thumbv7em-none-eabihf
-            kind: mcu-core
-            artifact_name: exert-mcu-thumbv7em-none-eabihf
-          - os: ubuntu-latest
-            rust_target: riscv32imc-unknown-none-elf
-            kind: mcu-core
-            artifact_name: exert-mcu-riscv32imc-unknown-none-elf
-          - os: ubuntu-latest
-            rust_target: riscv32imac-unknown-none-elf
-            kind: mcu-core
-            artifact_name: exert-mcu-riscv32imac-unknown-none-elf
-    runs-on: ${{ matrix.os }}
+            target: x86_64-pc-windows-msvc
+            bin: exert.exe
+            ext: ".exe"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Download verified UI bundle
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: verified-common
-          path: verified-common
-
-      - name: Install Rust target
-        shell: bash
-        run: rustup target add ${{ matrix.rust_target }}
-
-      - name: Build & package Unix host bundle (bins + .so/.dylib + dashboard)
-        if: matrix.kind == 'host-unix'
+      - name: Verify tag matches Cargo.toml version
         shell: bash
         run: |
-          mkdir -p .cache/ui stage
-          cp verified-common/.cache/ui/exert-mcp-dashboard.html .cache/ui/exert-mcp-dashboard.html 2>/dev/null \
-            || cp verified-common/exert-mcp-dashboard.html .cache/ui/exert-mcp-dashboard.html
-          cargo build --release --target ${{ matrix.rust_target }} -p exert -p exert-mcp
-          cargo rustc --release --target ${{ matrix.rust_target }} -p exert --lib --features wasm-abi --crate-type cdylib,staticlib
-          REL="target/${{ matrix.rust_target }}/release"
-          cp "$REL/exert" "$REL/exert-mcp" .cache/ui/exert-mcp-dashboard.html stage/
-          cp stage/exert-mcp-dashboard.html stage/exert-mcp.html
-          for lib in "$REL"/libexert.so "$REL"/libexert.dylib "$REL"/libexert.a; do
-            [ -f "$lib" ] && cp "$lib" stage/
-          done
-          mkdir -p out
-          tar -czf "out/${{ matrix.artifact_name }}.tar.gz" -C stage .
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          PKG_VER="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          if [ "$TAG_VER" != "$PKG_VER" ]; then
+            echo "Tag v$TAG_VER != Cargo.toml version $PKG_VER" >&2
+            exit 1
+          fi
 
-      - name: Build & package Windows host bundle (.exe + .dll + .lib + dashboard)
-        if: matrix.kind == 'host-windows'
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Stage binary & wasm32 artifacts
         shell: bash
         run: |
-          mkdir -p .cache/ui stage
-          cp verified-common/.cache/ui/exert-mcp-dashboard.html .cache/ui/exert-mcp-dashboard.html 2>/dev/null \
-            || cp verified-common/exert-mcp-dashboard.html .cache/ui/exert-mcp-dashboard.html
-          cargo build --release --target ${{ matrix.rust_target }} -p exert -p exert-mcp
-          cargo rustc --release --target ${{ matrix.rust_target }} -p exert --lib --features wasm-abi --crate-type cdylib,staticlib
-          REL="target/${{ matrix.rust_target }}/release"
-          cp "$REL/exert.exe" "$REL/exert-mcp.exe" .cache/ui/exert-mcp-dashboard.html stage/
-          cp stage/exert-mcp-dashboard.html stage/exert-mcp.html
-          for lib in "$REL"/exert.dll "$REL"/exert.dll.lib "$REL"/exert.lib; do
-            [ -f "$lib" ] && cp "$lib" stage/
-          done
-          mkdir -p out
-          (cd stage && 7z a -tzip "../out/${{ matrix.artifact_name }}.zip" .)
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/exert-${{ matrix.target }}${{ matrix.ext }}"
+          if [ "${{ matrix.target }}" = "x86_64-unknown-linux-gnu" ]; then
+            rustup target add wasm32-unknown-unknown
+            cargo rustc --lib --release --locked --no-default-features --features ffi --target wasm32-unknown-unknown --crate-type cdylib
+            cp target/wasm32-unknown-unknown/release/exert.wasm dist/exert.wasm
+          fi
 
-      - name: Build & package WASM core bundle
-        if: matrix.kind == 'wasm-core'
-        shell: bash
-        run: |
-          mkdir -p stage out
-          cargo rustc --release --target wasm32-unknown-unknown -p exert --lib --no-default-features --features wasm-host --crate-type cdylib
-          cp target/wasm32-unknown-unknown/release/exert.wasm stage/
-          tar -czf "out/${{ matrix.artifact_name }}.tar.gz" -C stage .
-
-      - name: Build & package no_std MCU bundle (.rlib)
-        if: matrix.kind == 'mcu-core'
-        shell: bash
-        run: |
-          mkdir -p stage out
-          cargo rustc --release --target ${{ matrix.rust_target }} -p exert --lib --no-default-features --features csv --crate-type rlib
-          cp "target/${{ matrix.rust_target }}/release/libexert.rlib" stage/
-          tar -czf "out/${{ matrix.artifact_name }}.tar.gz" -C stage .
-
-      - name: Upload packaged release archive
+      - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pkg-${{ matrix.artifact_name }}
-          path: out/*
-          retention-days: 7
+          name: dist-${{ matrix.target }}
+          path: dist/*
 
-  publish-release:
-    name: publish GitHub Release
-    needs: [verify, release-artifacts]
-    permissions:
-      contents: write
+  publish:
+    name: publish github release
+    needs: [build]
     runs-on: ubuntu-latest
     steps:
-      - name: Download all release archives
+      - name: Download artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: pkg-*
           path: dist
           merge-multiple: true
 
-      - name: Download rustdoc archive
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: verified-common
-          path: common
+      - name: Generate SHA256SUMS
+        run: (cd dist && sha256sum * > SHA256SUMS)
 
-      - name: Assemble flat release assets & master SHA256SUMS
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" dist/* --generate-notes
+
+  publish-crate:
+    name: publish exert library to crates.io
+    needs: [build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Publish to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
-          cp common/exert-rustdoc.tar.gz dist/
-          (cd dist && sha256sum exert-* | sort -k2 > SHA256SUMS && cat SHA256SUMS)
-
-      - name: Publish assets to GitHub Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
-        with:
-          files: |
-            dist/*
-          generate_release_notes: true
-          overwrite_files: true
+          if [ -n "$CARGO_REGISTRY_TOKEN" ]; then
+            cargo publish --locked
+          else
+            echo "CARGO_REGISTRY_TOKEN secret not set; running dry-run only."
+            cargo publish --dry-run --locked
+          fi

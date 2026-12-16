@@ -1,0 +1,262 @@
+use serde_json::Value;
+use std::fs;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+fn bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_exert"))
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("exert_{tag}_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir temp");
+    dir
+}
+
+#[test]
+fn positive_cli_help_and_version() {
+    let h = bin().arg("--help").output().expect("help");
+    assert!(h.status.success());
+    assert!(String::from_utf8_lossy(&h.stdout).contains("Usage:"));
+
+    let v = bin().arg("--version").output().expect("version");
+    assert!(v.status.success());
+    assert!(String::from_utf8_lossy(&v.stdout).contains("exert "));
+}
+
+#[test]
+fn negative_cli_flag_guards() {
+    for args in [
+        vec!["--unknown"],
+        vec!["--dry-run"],
+        vec!["-e", "submit"],
+        vec!["conv", "--bad-flag"],
+        vec!["serve", "--bad-flag"],
+    ] {
+        let out = bin().args(args).output().expect("run");
+        assert_eq!(out.status.code(), Some(2));
+        let v: Value = serde_json::from_slice(&out.stdout).expect("json err");
+        assert_eq!(v["errors"][0]["code"], "E_CLI");
+    }
+}
+
+#[test]
+fn positive_cli_folder_meta_root_validate_and_out_file() {
+    let dir = temp_dir("folder");
+    let rules = dir.join("rules");
+    let app_a = dir.join("app_a");
+    let app_b = dir.join("app_b");
+    fs::create_dir_all(&rules).unwrap();
+    fs::create_dir_all(&app_a).unwrap();
+    fs::create_dir_all(&app_b).unwrap();
+    fs::write(app_a.join("marker_a.txt"), "ok").unwrap();
+    fs::write(app_b.join("marker_b.txt"), "ok").unwrap();
+
+    fs::write(
+        rules.join("a.jsonl"),
+        "{\"kind\":\"meta\",\"root\":\"../app_a\"}\n{\"kind\":\"gate\",\"id\":\"a.has_file\",\"cmd\":[\"test\",\"-f\",\"marker_a.txt\"]}\n",
+    )
+    .unwrap();
+    fs::write(
+        rules.join("b.jsonl"),
+        "{\"kind\":\"meta\",\"root\":\"../app_b\"}\n{\"kind\":\"gate\",\"id\":\"b.has_file\",\"cmd\":[\"test\",\"-f\",\"marker_b.txt\"]}\n",
+    )
+    .unwrap();
+
+    // Static validate (-n)
+    let val = bin().args(["-n", "-f"]).arg(&rules).output().unwrap();
+    assert!(val.status.success());
+    let vj: Value = serde_json::from_slice(&val.stdout).unwrap();
+    assert_eq!(vj["data"]["gates"], 2);
+
+    // Execute folder + write to -o
+    let out_file = dir.join("report.json");
+    let run = bin()
+        .arg("-f")
+        .arg(&rules)
+        .arg("-o")
+        .arg(&out_file)
+        .output()
+        .unwrap();
+    assert!(run.status.success());
+    let rep: Value = serde_json::from_str(&fs::read_to_string(&out_file).unwrap()).unwrap();
+    assert_eq!(rep["data"]["passed"].as_array().unwrap().len(), 2);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn positive_cli_stdin_rules_and_batch_jsonl_facts() {
+    let dir = temp_dir("batch");
+    let canon = dir.join("c.jsonl");
+    let batch = dir.join("facts.jsonl");
+    fs::write(
+        &canon,
+        "{\"kind\":\"fact\",\"id\":\"val\"}\n{\"kind\":\"gate\",\"id\":\"is_ok\",\"cmd\":[\"test\",\"$val\",\"=\",\"ok\"]}\n",
+    )
+    .unwrap();
+    fs::write(&batch, "{\"val\":\"ok\"}\n{\"val\":\"bad\"}\n").unwrap();
+
+    // Batch .jsonl: 1 pass + 1 fail -> exit 1, 2 NDJSON lines
+    let out = bin()
+        .arg("-f")
+        .arg(&canon)
+        .arg("-d")
+        .arg(&batch)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let lines: Vec<&str> = std::str::from_utf8(&out.stdout).unwrap().lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert!(serde_json::from_str::<Value>(lines[0]).unwrap()["data"].is_object());
+    assert!(serde_json::from_str::<Value>(lines[1]).unwrap()["errors"].is_array());
+
+    // Inline -d JSON
+    let single = bin()
+        .arg("-f")
+        .arg(&canon)
+        .args(["-d", "{\"val\":\"ok\"}"])
+        .output()
+        .unwrap();
+    assert!(single.status.success());
+
+    // Piped rules via -f -
+    let mut child = bin()
+        .args(["-f", "-", "-n"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"{\"kind\":\"gate\",\"id\":\"g\",\"cmd\":[\"true\"]}\n")
+        .unwrap();
+    let piped = child.wait_with_output().unwrap();
+    assert!(piped.status.success());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn positive_cli_fsa_probe_and_step() {
+    let dir = temp_dir("fsa");
+    let canon = dir.join("loan.jsonl");
+    fs::write(
+        &canon,
+        "{\"kind\":\"fact\",\"id\":\"ok\",\"default\":\"yes\"}\n\
+         {\"kind\":\"gate\",\"id\":\"chk\",\"cmd\":[\"test\",\"$ok\",\"=\",\"yes\"]}\n\
+         {\"kind\":\"tool\",\"id\":\"eff\",\"cmd\":[\"echo\",\"paid\"]}\n\
+         {\"kind\":\"edge\",\"id\":\"e1\",\"from\":\"review\",\"on\":\"submit\",\"to\":\"done\",\"gates\":[\"chk\"],\"effects\":[\"eff\"]}\n",
+    )
+    .unwrap();
+
+    let probe = bin()
+        .arg("-f")
+        .arg(&canon)
+        .args(["-s", "review"])
+        .output()
+        .unwrap();
+    assert!(probe.status.success());
+    let pv: Value = serde_json::from_slice(&probe.stdout).unwrap();
+    assert_eq!(pv["data"]["passable"][0]["edge"], "e1");
+
+    let step = bin()
+        .arg("-f")
+        .arg(&canon)
+        .args(["-s", "review", "-e", "submit", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(step.status.success());
+    let sv: Value = serde_json::from_slice(&step.stdout).unwrap();
+    assert_eq!(sv["data"]["to"], "done");
+    assert_eq!(sv["data"]["dry_run"], true);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(feature = "conv")]
+#[test]
+fn positive_cli_conv_stdin_to_stdout() {
+    let help = bin().args(["conv", "--help"]).output().expect("conv help");
+    assert!(help.status.success());
+
+    let mut child = bin()
+        .args(["conv", "--to", "exert"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"{\"StartAt\":\"A\",\"States\":{\"A\":{\"Type\":\"Pass\",\"Next\":\"B\"},\"B\":{\"Type\":\"Succeed\"}}}")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("\"initial\":\"A\""));
+    assert!(text.contains("\"to\":\"B\""));
+}
+
+#[cfg(feature = "conv")]
+#[test]
+fn positive_and_negative_cli_conv_file_and_flags() {
+    let dir = temp_dir("conv_cli");
+    let in_file = dir.join("in.json");
+    let out_file = dir.join("out.jsonl");
+    fs::write(
+        &in_file,
+        r#"{"StartAt":"A","States":{"A":{"Type":"Pass","Next":"B"},"B":{"Type":"Succeed"}}}"#,
+    )
+    .unwrap();
+
+    let ok = bin()
+        .args(["conv", "-f"])
+        .arg(&in_file)
+        .args(["--from", "asl", "--to", "exert", "-o"])
+        .arg(&out_file)
+        .output()
+        .unwrap();
+    assert!(ok.status.success());
+    assert!(
+        fs::read_to_string(&out_file)
+            .unwrap()
+            .contains("\"initial\":\"A\"")
+    );
+
+    for bad_args in [
+        vec!["conv"],
+        vec!["conv", "--from", "bogus", "--to", "exert"],
+        vec!["conv", "--to", "bogus"],
+        vec!["conv", "-f", "__no_such_file__", "--to", "exert"],
+    ] {
+        let res = bin().args(bad_args).output().unwrap();
+        assert_eq!(res.status.code(), Some(2));
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(feature = "mcp")]
+#[test]
+fn negative_cli_serve_arg_and_missing_file_guards() {
+    for bad in [
+        vec!["serve", "-p", "notaport"],
+        vec!["serve", "-f"],
+        vec!["serve", "--unknown"],
+    ] {
+        let out = bin().args(bad).output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+    }
+
+    let missing = bin()
+        .args(["serve", "--stdio", "-f", "__exert_missing_canon__.jsonl"])
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(1));
+}

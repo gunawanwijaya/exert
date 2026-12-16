@@ -1,4 +1,4 @@
 target/
-.cache/
-*.tmp
-.DS_Store
+web/node_modules/
+.exert.env
+*.exert.env

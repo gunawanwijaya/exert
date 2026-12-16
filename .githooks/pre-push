@@ -1,6 +1,0 @@
-#!/usr/bin/env sh
-set -eu
-
-echo "[pre-push] Packing UI and running fast local exert gate..."
-OTEL_EXPORTER_OTLP_ENDPOINT="" make ui
-OTEL_EXPORTER_OTLP_ENDPOINT="" make gate
