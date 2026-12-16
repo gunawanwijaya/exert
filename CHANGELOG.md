@@ -3,6 +3,18 @@
 All notable changes to `exert` are documented in this file.
 Cutting a `vX.Y.Z` git tag automatically publishes the matching `## [vX.Y.Z]` section to GitHub Releases.
 
+## [v0.5.1] - 2026-12-16
+
+### Documentation, Packaging & Public API Polish
+
+- **Streamlined `README.md` for `crates.io` & `docs.rs`:** Moved the 100-row `doc-definitions-exert.md` symbol audit table out of `README.md` into `QUALITY.md`, replacing it with direct links to `docs.rs/exert` and runnable `examples/`, and fixed inline code formatting for `OTEL_EXPORTER_OTLP_ENDPOINT`.
+- **Cleaner Public Rustdoc Surface:** Marked internal XML parser helpers, CLI formatting hooks, and test-only RPC helpers `#[doc(hidden)]` so `docs.rs` highlights public library entrypoints.
+- **Root-Anchored Cargo Package Includes:** Anchored `include` globs in `Cargo.toml` (`/src/**`, `/schemas/**`, `/Cargo.toml`, `/LICENSE`, `/README.md`) so nested `web/node_modules` docs are never matched during `cargo publish --locked`.
+
+**Full Changelog**: https://github.com/gunawanwijaya/exert/compare/v0.5.0...v0.5.1
+
+---
+
 ## [v0.5.0] - 2026-12-16
 
 ### exert v0.5.0 — Single-Crate Sans-I/O Engine, OTLP Telemetry Tee & Admin Workbench

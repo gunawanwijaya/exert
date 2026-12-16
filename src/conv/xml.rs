@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 
 /// Parsed XML element with namespace-stripped local tag name.
 #[derive(Debug, Clone, PartialEq)]
+#[doc(hidden)]
 pub struct XmlNode {
     /// Local element name (e.g. `bpmn:sequenceFlow` -> `sequenceFlow`).
     pub tag: String,
@@ -42,6 +43,7 @@ impl XmlNode {
 }
 
 /// Escapes special XML characters for safe attribute or text emission.
+#[doc(hidden)]
 pub fn xml_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
@@ -88,6 +90,7 @@ fn convert_node(node: roxmltree::Node<'_, '_>) -> XmlNode {
 }
 
 /// Parses an XML document into its root [`XmlNode`] using `roxmltree`.
+#[doc(hidden)]
 pub fn parse_xml(input: &str) -> Result<XmlNode, ExertError> {
     let doc = roxmltree::Document::parse(input)
         .map_err(|e| ExertError::new("E_CONV_XML", None, format!("{e}")))?;

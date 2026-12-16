@@ -953,7 +953,12 @@ fn handle_telemetry_buffer(hub: &SessionHub, req: &HttpRequest, stream: &mut Tcp
         return;
     };
     if !principal_allows(&canon, &p, "admin:read") {
-        write_json_err(stream, "403 Forbidden", "E_FORBIDDEN", "admin:read required");
+        write_json_err(
+            stream,
+            "403 Forbidden",
+            "E_FORBIDDEN",
+            "admin:read required",
+        );
         return;
     }
     drop(canon);
@@ -970,7 +975,12 @@ fn handle_rum(hub: &SessionHub, req: &HttpRequest, stream: &mut TcpStream) {
         return;
     };
     if !principal_allows(&canon, &p, "admin:read") {
-        write_json_err(stream, "403 Forbidden", "E_FORBIDDEN", "admin:read required");
+        write_json_err(
+            stream,
+            "403 Forbidden",
+            "E_FORBIDDEN",
+            "admin:read required",
+        );
         return;
     }
     if !check_csrf(hub, req, &p) {
@@ -1022,7 +1032,12 @@ fn handle_admin_sse(hub: &SessionHub, req: &HttpRequest, stream: &mut TcpStream)
         return;
     };
     if !principal_allows(&canon, &p, "admin:read") {
-        write_json_err(stream, "403 Forbidden", "E_FORBIDDEN", "admin:read required");
+        write_json_err(
+            stream,
+            "403 Forbidden",
+            "E_FORBIDDEN",
+            "admin:read required",
+        );
         return;
     }
     drop(canon);

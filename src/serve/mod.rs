@@ -223,6 +223,7 @@ pub fn run_auth_cli(args: &[String]) -> Result<Value, ExertError> {
 }
 
 /// Formats an [`Envelope`] JSON line for CLI output.
+#[doc(hidden)]
 pub fn format_auth_envelope(res: Result<Value, ExertError>) -> (String, bool) {
     match res {
         Ok(val) => (
@@ -237,11 +238,13 @@ pub fn format_auth_envelope(res: Result<Value, ExertError>) -> (String, bool) {
 }
 
 /// Helper to check whether `env_file` exists on disk.
+#[doc(hidden)]
 pub fn env_file_exists(p: &Path) -> bool {
     p.is_file()
 }
 
 /// Runs the cancel-aware sequential `--stdio` JSON-RPC 2.0 loop.
+#[doc(hidden)]
 pub fn run_stdio_loop(hub: Arc<SessionHub>) -> Result<(), String> {
     let (tx, rx) = mpsc::channel::<Value>();
     let hub_reader = Arc::clone(&hub);

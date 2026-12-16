@@ -40,7 +40,10 @@ pub struct SpanData {
     pub trace_id: TraceId,
     #[serde(serialize_with = "ser_span_id")]
     pub span_id: SpanId,
-    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "ser_opt_span_id")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "ser_opt_span_id"
+    )]
     pub parent_span_id: Option<SpanId>,
     pub name: &'static str,
     pub start_ns: u64,
@@ -54,9 +57,15 @@ pub struct SpanData {
 pub struct LogData {
     pub ts_ns: u64,
     pub severity: u8, // OTel SeverityNumber: 9=INFO, 13=WARN, 17=ERROR
-    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "ser_opt_trace_id")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "ser_opt_trace_id"
+    )]
     pub trace_id: Option<TraceId>,
-    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "ser_opt_span_id")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "ser_opt_span_id"
+    )]
     pub span_id: Option<SpanId>,
     pub body: String,
     pub attrs: Vec<(&'static str, AttrVal)>,
@@ -234,6 +243,7 @@ pub fn next_span_id() -> SpanId {
 }
 
 /// Encodes a byte slice as lowercase hexadecimal.
+#[doc(hidden)]
 pub fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -424,9 +434,21 @@ mod tests {
 
         let received = server.join().unwrap();
         assert_eq!(received.len(), 3);
-        assert!(received.iter().any(|(l, b)| l.starts_with("POST /v1/traces ") && b.contains("resourceSpans")));
-        assert!(received.iter().any(|(l, b)| l.starts_with("POST /v1/logs ") && b.contains("resourceLogs")));
-        assert!(received.iter().any(|(l, b)| l.starts_with("POST /v1/metrics ") && b.contains("resourceMetrics")));
+        assert!(
+            received
+                .iter()
+                .any(|(l, b)| l.starts_with("POST /v1/traces ") && b.contains("resourceSpans"))
+        );
+        assert!(
+            received
+                .iter()
+                .any(|(l, b)| l.starts_with("POST /v1/logs ") && b.contains("resourceLogs"))
+        );
+        assert!(
+            received
+                .iter()
+                .any(|(l, b)| l.starts_with("POST /v1/metrics ") && b.contains("resourceMetrics"))
+        );
         assert!(exp.status().remote_ok);
     }
 }

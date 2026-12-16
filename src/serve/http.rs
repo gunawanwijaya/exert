@@ -192,12 +192,17 @@ impl Drop for HttpSpanGuard<'_> {
     fn drop(&mut self) {
         let end_ns = crate::telemetry::now_ns();
         let ms = self.t0.elapsed().as_secs_f64() * 1000.0;
-        self.hub.telemetry.record_metric(crate::telemetry::MetricPoint {
-            ts_ns: end_ns,
-            name: self.metric_name,
-            value: ms,
-            attrs: vec![("http.route", crate::telemetry::AttrVal::Owned(self.path.clone()))],
-        });
+        self.hub
+            .telemetry
+            .record_metric(crate::telemetry::MetricPoint {
+                ts_ns: end_ns,
+                name: self.metric_name,
+                value: ms,
+                attrs: vec![(
+                    "http.route",
+                    crate::telemetry::AttrVal::Owned(self.path.clone()),
+                )],
+            });
         self.hub.telemetry.emit_span(crate::telemetry::SpanData {
             trace_id: crate::telemetry::next_trace_id(),
             span_id: crate::telemetry::next_span_id(),
@@ -206,7 +211,10 @@ impl Drop for HttpSpanGuard<'_> {
             start_ns: self.start_ns,
             end_ns,
             ok: true,
-            attrs: vec![("http.route", crate::telemetry::AttrVal::Owned(self.path.clone()))],
+            attrs: vec![(
+                "http.route",
+                crate::telemetry::AttrVal::Owned(self.path.clone()),
+            )],
         });
     }
 }
@@ -225,7 +233,13 @@ fn handle_client(hub: &SessionHub, mut stream: TcpStream) {
                 .or_else(|| fs::read("admin.min.html").ok())
                 .or_else(|| fs::read("web/node_modules/.cache/exert/bundle/admin.min.html").ok());
             if let Some(body) = disk_html {
-                write_response(&mut stream, "200 OK", "text/html; charset=utf-8", &[], &body);
+                write_response(
+                    &mut stream,
+                    "200 OK",
+                    "text/html; charset=utf-8",
+                    &[],
+                    &body,
+                );
             } else {
                 write_response(
                     &mut stream,

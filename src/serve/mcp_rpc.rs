@@ -37,6 +37,7 @@ fn err_resp(id: Value, code: i64, msg: &str) -> RpcOutcome {
 }
 
 /// Converts a JSON-RPC `id` (`string | number`) into a canonical lookup key.
+#[doc(hidden)]
 pub fn req_id_key(id: &Value) -> String {
     match id {
         Value::String(s) => s.clone(),
@@ -373,6 +374,7 @@ pub fn dispatch_rpc(hub: &SessionHub, session_id: &str, msg: &Value) -> RpcOutco
 }
 
 /// Helper used by tests to inspect cancellation registration without spawning HTTP/stdio.
+#[doc(hidden)]
 pub fn cancel_flag_for_test(hub: &SessionHub, req_id: &str) -> std::sync::Arc<AtomicBool> {
     hub.register_cancel(req_id)
 }

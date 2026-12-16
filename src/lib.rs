@@ -1,4 +1,4 @@
-//! Exert v0.5.0 — deterministic DAG rule engine and two-phase FSA orchestrator.
+//! Exert v0.5.1 — deterministic DAG rule engine and two-phase FSA orchestrator.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(not(feature = "ffi"), forbid(unsafe_code))]

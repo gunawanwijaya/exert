@@ -1,10 +1,10 @@
 //! Shared session state, log severity filtering, cancellation registry, and SSE ring buffer.
 
 use crate::canon::{Canon, SourceDoc};
-use crate::telemetry::TelemetryHub;
 use crate::model::ExertError;
 use crate::serve::env_store::EnvStore;
 use crate::serve::mcp_upstream::UpstreamPool;
+use crate::telemetry::TelemetryHub;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -101,9 +101,11 @@ pub struct SessionHub {
 }
 
 /// Loaded `.jsonl` source tuples `(display_name, base_root, raw_content)` paired with the primary writable file path.
+#[doc(hidden)]
 pub type LoadedFiles = (Vec<(String, String, String)>, PathBuf);
 
 /// Loads all `.jsonl` files from CLI `-f` specs (files or directories).
+#[doc(hidden)]
 pub fn load_files_from_specs(specs: &[String]) -> Result<LoadedFiles, Vec<ExertError>> {
     let mut loaded = Vec::new();
     let mut primary = PathBuf::from(".exert.jsonl");

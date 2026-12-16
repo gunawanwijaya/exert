@@ -274,7 +274,13 @@ fn write_attrs(out: &mut String, attrs: &[(&'static str, AttrVal)]) {
     out.push(']');
 }
 
-fn write_envelope_head(out: &mut String, root_key: &str, scope_key: &str, items_key: &str, svc: &str) {
+fn write_envelope_head(
+    out: &mut String,
+    root_key: &str,
+    scope_key: &str,
+    items_key: &str,
+    svc: &str,
+) {
     let _ = write!(
         out,
         "{{\"{root_key}\":[{{\"resource\":{{\"attributes\":[{{\"key\":\"service.name\",\"value\":{{\"stringValue\":"
@@ -288,7 +294,13 @@ fn write_envelope_head(out: &mut String, root_key: &str, scope_key: &str, items_
 
 fn encode_spans(service_name: &str, spans: &[SpanData]) -> String {
     let mut out = String::with_capacity(spans.len() * 192 + 128);
-    write_envelope_head(&mut out, "resourceSpans", "scopeSpans", "spans", service_name);
+    write_envelope_head(
+        &mut out,
+        "resourceSpans",
+        "scopeSpans",
+        "spans",
+        service_name,
+    );
     for (i, s) in spans.iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -319,7 +331,13 @@ fn encode_spans(service_name: &str, spans: &[SpanData]) -> String {
 
 fn encode_logs(service_name: &str, logs: &[LogData]) -> String {
     let mut out = String::with_capacity(logs.len() * 160 + 128);
-    write_envelope_head(&mut out, "resourceLogs", "scopeLogs", "logRecords", service_name);
+    write_envelope_head(
+        &mut out,
+        "resourceLogs",
+        "scopeLogs",
+        "logRecords",
+        service_name,
+    );
     for (i, l) in logs.iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -346,7 +364,13 @@ fn encode_logs(service_name: &str, logs: &[LogData]) -> String {
 
 fn encode_metrics(service_name: &str, metrics: &[MetricPoint]) -> String {
     let mut out = String::with_capacity(metrics.len() * 160 + 128);
-    write_envelope_head(&mut out, "resourceMetrics", "scopeMetrics", "metrics", service_name);
+    write_envelope_head(
+        &mut out,
+        "resourceMetrics",
+        "scopeMetrics",
+        "metrics",
+        service_name,
+    );
     for (i, m) in metrics.iter().enumerate() {
         if i > 0 {
             out.push(',');

@@ -9,6 +9,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
 
 /// Returns `true` if `tool_name` matches any pattern in `allow` (`*`, `prefix*`, or exact).
+#[doc(hidden)]
 pub fn allow_matches(allow: &[String], tool_name: &str) -> bool {
     allow.iter().any(|pat| {
         if pat == "*" {

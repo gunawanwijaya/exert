@@ -803,6 +803,7 @@ fn generate_definitions_table(sources: &[String]) -> Result<String, String> {
         }
         let raw = fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
         let mut doc_lines: Vec<String> = Vec::new();
+        let mut doc_hidden = false;
         let mut brace_depth: usize = 0;
 
         for line in raw.lines() {
@@ -814,10 +815,12 @@ fn generate_definitions_table(sources: &[String]) -> Result<String, String> {
                         doc_lines.push(clean.to_string());
                     }
                 } else if trimmed.starts_with("#[") {
-                    // Preserve doc_lines across attributes.
+                    if trimmed.contains("doc(hidden)") {
+                        doc_hidden = true;
+                    }
                 } else if let Some((kind, name)) = parse_pub_decl(trimmed) {
                     let key = format!("{file}::{name}");
-                    if seen.insert(key) {
+                    if !doc_hidden && seen.insert(key) {
                         if doc_lines.is_empty() {
                             missing.push(format!("{file}::{name}"));
                         } else {
@@ -826,8 +829,10 @@ fn generate_definitions_table(sources: &[String]) -> Result<String, String> {
                         }
                     }
                     doc_lines.clear();
+                    doc_hidden = false;
                 } else if !trimmed.is_empty() && !trimmed.starts_with("//") {
                     doc_lines.clear();
+                    doc_hidden = false;
                 }
             }
 
@@ -857,7 +862,7 @@ fn generate_doc_badges(frag_dir: &str) -> Result<(), String> {
         .lines()
         .find_map(|l| l.trim().strip_prefix("version = "))
         .map(|v| v.trim().trim_matches('"').to_string())
-        .unwrap_or_else(|| String::from("0.5.0"));
+        .unwrap_or_else(|| String::from("0.5.1"));
 
     let cov_src = fs::read_to_string(Path::new(frag_dir).join("unit-cover-rust.md"))
         .or_else(|_| fs::read_to_string("QUALITY.md"))
@@ -1361,7 +1366,7 @@ fn render_openapi_json(schemas: &[SchemaDef], routes: &[RouteDef]) -> String {
     }
 
     format!(
-        "{{\n  \"openapi\": \"3.1.0\",\n  \"info\": {{\n    \"title\": \"exert Admin & FSA Workbench API\",\n    \"version\": \"0.5.0\"\n  }},\n  \"paths\": {{\n{}\n  }},\n  \"components\": {{\n    \"securitySchemes\": {{\n      \"cookieAuth\": {{ \"type\": \"apiKey\", \"in\": \"cookie\", \"name\": \"exert_session\" }},\n      \"bearerAuth\": {{ \"type\": \"http\", \"scheme\": \"bearer\" }}\n    }},\n    \"schemas\": {{\n{}\n    }}\n  }}\n}}\n",
+        "{{\n  \"openapi\": \"3.1.0\",\n  \"info\": {{\n    \"title\": \"exert Admin & FSA Workbench API\",\n    \"version\": \"0.5.1\"\n  }},\n  \"paths\": {{\n{}\n  }},\n  \"components\": {{\n    \"securitySchemes\": {{\n      \"cookieAuth\": {{ \"type\": \"apiKey\", \"in\": \"cookie\", \"name\": \"exert_session\" }},\n      \"bearerAuth\": {{ \"type\": \"http\", \"scheme\": \"bearer\" }}\n    }},\n    \"schemas\": {{\n{}\n    }}\n  }}\n}}\n",
         path_entries.join(",\n"),
         comp_entries.join(",\n")
     )
