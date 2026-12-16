@@ -5,7 +5,7 @@ edition = "2024"
 license = "MIT"
 repository = "https://github.com/gunawanwijaya/exert"
 description = "Deterministic DAG rule engine, two-phase FSA orchestrator, and MCP gateway"
-include = ["src/**", "schemas/**", "Cargo.toml", "LICENSE", "README.md"]
+include = ["/src/**", "/schemas/**", "/Cargo.toml", "/LICENSE", "/README.md"]
 
 [lib]
 name = "exert"
