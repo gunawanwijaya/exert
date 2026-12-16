@@ -76,44 +76,51 @@ jobs:
         with:
           path: artifacts
 
-      - name: Collect release assets & generate SHA256SUMS
+      - name: Stage release assets & generate SHA256SUMS
         shell: bash
         run: |
-          mkdir -p release-assets
-          find artifacts -type f -exec cp {} release-assets/ \;
-          ls -la release-assets
-          test -n "$(ls -A release-assets)"
-          (cd release-assets && sha256sum * > SHA256SUMS)
+          rm -rf /tmp/release-assets
+          mkdir -p /tmp/release-assets
+          find artifacts -type f -exec cp {} /tmp/release-assets/ \;
+          ls -la /tmp/release-assets
+          test -n "$(ls -A /tmp/release-assets)"
+          (cd /tmp/release-assets && sha256sum * > SHA256SUMS)
 
-      - name: Checkout CHANGELOG.md
+      - name: Checkout CHANGELOG.md & extract release notes
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: CHANGELOG.md
           sparse-checkout-cone-mode: false
 
-      - name: Extract release notes & publish GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Extract notes to /tmp
+        shell: bash
         run: |
           TAG="${{ github.ref_name }}"
-          NOTES_ARGS=(--generate-notes)
+          rm -f /tmp/RELEASE_NOTES.md
           if [ -f CHANGELOG.md ]; then
             awk -v ver="$TAG" '
               $0 ~ "^## \\[" ver "\\]" { found=1; next }
               found && (/^## \[/ || /^---$/) { exit }
               found { print }
-            ' CHANGELOG.md > RELEASE_NOTES.md
-            if [ -s RELEASE_NOTES.md ]; then
-              NOTES_ARGS=(--notes-file RELEASE_NOTES.md)
-            fi
+            ' CHANGELOG.md > /tmp/RELEASE_NOTES.md
+          fi
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ github.ref_name }}"
+          NOTES_ARGS=(--generate-notes)
+          if [ -s /tmp/RELEASE_NOTES.md ]; then
+            NOTES_ARGS=(--notes-file /tmp/RELEASE_NOTES.md)
           fi
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --repo "${{ github.repository }}" --clobber
-            if [ -s RELEASE_NOTES.md ]; then
-              gh release edit "$TAG" --repo "${{ github.repository }}" --title "$TAG" --notes-file RELEASE_NOTES.md
+            gh release upload "$TAG" /tmp/release-assets/* --repo "${{ github.repository }}" --clobber
+            if [ -s /tmp/RELEASE_NOTES.md ]; then
+              gh release edit "$TAG" --repo "${{ github.repository }}" --title "$TAG" --notes-file /tmp/RELEASE_NOTES.md
             fi
           else
-            gh release create "$TAG" release-assets/* --repo "${{ github.repository }}" --title "$TAG" "${NOTES_ARGS[@]}"
+            gh release create "$TAG" /tmp/release-assets/* --repo "${{ github.repository }}" --title "$TAG" "${NOTES_ARGS[@]}"
           fi
 
   publish-crate:
