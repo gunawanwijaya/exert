@@ -80,10 +80,29 @@ jobs:
       - name: Generate SHA256SUMS
         run: (cd dist && sha256sum * > SHA256SUMS)
 
-      - name: Create GitHub Release
+      - name: Checkout CHANGELOG.md
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+
+      - name: Extract release notes & publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" dist/* --repo "${{ github.repository }}" --generate-notes
+        run: |
+          TAG="${{ github.ref_name }}"
+          if [ -f CHANGELOG.md ]; then
+            awk -v ver="$TAG" '
+              $0 ~ "^## \\[" ver "\\]" { found=1; next }
+              found && (/^## \[/ || /^---$/) { exit }
+              found { print }
+            ' CHANGELOG.md > RELEASE_NOTES.md
+          fi
+          if [ -s RELEASE_NOTES.md ]; then
+            gh release create "$TAG" dist/* --repo "${{ github.repository }}" --title "$TAG" --notes-file RELEASE_NOTES.md
+          else
+            gh release create "$TAG" dist/* --repo "${{ github.repository }}" --title "$TAG" --generate-notes
+          fi
 
   publish-crate:
     name: publish exert library to crates.io

@@ -1,0 +1,85 @@
+# Changelog
+
+All notable changes to `exert` are documented in this file.
+Cutting a `vX.Y.Z` git tag automatically publishes the matching `## [vX.Y.Z]` section to GitHub Releases.
+
+## [v0.5.0] - 2026-12-16
+
+### exert v0.5.0 — Single-Crate Sans-I/O Engine, OTLP Telemetry Tee & Admin Workbench
+
+`v0.5.0` consolidates the dual-crate workspace (`exert` + `exert-mcp`) into a single `#![no_std]`-capable Rust crate powered by a deterministic DAG rule engine, two-phase FSA orchestrator, workflow transducers, and a zero-dependency MCP gateway.
+
+#### Highlights
+
+- **Single-Crate Sans-I/O Core (`lite`):**
+  - Pure `#![no_std]` + `alloc` engine depending only on `serde` + `serde_json`.
+  - Replaces built-in regex/CSV DSLs with external `cmd` subprocesses and host `op` coroutines (`Session::check`, `probe`, `step`, `next_action`, `resume`) returning strict `{ "data": ... }` XOR `{ "errors": [...] }` envelopes.
+  - Folder & monorepo native (`-f rules/`) with per-file `meta.root` resolution and deterministic `file:line` duplicate-ID guards unless `"override": true` is explicit.
+- **Quarantined `wasm32` & C ABI (`ffi`):**
+  - All `unsafe` code isolated to `src/unsafe_ffi.rs` (`#![forbid(unsafe_code)]` everywhere else).
+  - Packed `(ptr << 32) | len` `exert_call` linear-memory coroutine ABI (`WASM_ABI_VERSION = 2`) under a 268.5 KB raw (`92.4 KB` gzip) WASM footprint.
+- **Zero-Dep Workflow Transducers (`conv`):**
+  - Bidirectional `exert conv` import/export across **BPMN 2.0**, **DMN 1.3**, **CMMN 1.1**, **Amazon States Language (ASL)**, and **GitHub Actions (GHA)**.
+- **Authenticated MCP Server & Admin API (`mcp`):**
+  - Streamable HTTP (`POST/GET/DELETE /mcp`), sequential `--stdio` JSON-RPC 2.0 loop, and persistent stdio `upstream` proxy pool.
+  - Built-in RBAC (`acl` + `actor` records), Argon2id human password KDF, constant-time SHA-256 agent bearer tokens, signed `HttpOnly` session cookies, and OpenAPI 3.1 contract sync (`schemas/openapi.admin.json` + `web/api.d.ts`).
+- **Zero-Dep OTLP Telemetry Tee (`telemetry`):**
+  - Always-on bounded in-memory ring buffer (`/admin/sse` + `/admin/telemetry/buffer`) fanned out to a background OTLP/HTTP JSON exporter (`OTEL_EXPORTER_OTLP_ENDPOINT`) for traces, logs, and metrics.
+- **Optional Admin Workbench Addon (`web/admin`):**
+  - Single-file `admin.min.html` (`247.3 KB` raw / `81.5 KB` gzip, loaded via `./admin.min.html` or `EXERT_UI_FILE`) built on `lmnop` (`lay` + `davis`).
+  - Live 60-second sliding-window telemetry sparklines with dashed idle-signal indicators, Sugiyama left-to-right FSA graph layout, LCS inline diff editor, FSA Probe/Step runner, Agent Simulator, and `localStorage` layout/tab/explorer persistence.
+- **Runnable Examples (`examples/`):**
+  - End-to-end examples for `cli-fsa`, `rust-lib` (in-process `lite` coroutine), `wasm-node` (`exert.wasm` host), and `mcp-serve`.
+
+#### Artifacts & Checksums
+
+| Artifact | Target / Description |
+| :--- | :--- |
+| `exert-x86_64-unknown-linux-gnu` | Linux x86_64 CLI + MCP server binary |
+| `exert-aarch64-apple-darwin` | macOS Apple Silicon CLI + MCP server binary |
+| `exert-x86_64-pc-windows-msvc.exe` | Windows x86_64 CLI + MCP server binary |
+| `exert.wasm` | `wasm32-unknown-unknown` Sans-I/O `ffi` module |
+| `SHA256SUMS` | SHA-256 checksums for all release artifacts |
+
+**Full Changelog**: https://github.com/gunawanwijaya/exert/compare/v0.4.0...v0.5.0
+
+---
+
+## [v0.4.0] - 2026-12-09
+
+### exert v0.4.0 — Workspace Rename, Two-Crate Split, 32/32 MCP Conformance & Graph/Vec Core
+
+`v0.4.0` renames the workspace to `exert` (`exert` + `exert-mcp`), splits the streaming `#![no_std]` core from the full-duplex MCP gateway and web workbench, and ships 32/32 MCP conformance alongside headless CDP integration tests.
+
+#### Highlights
+
+- **Workspace Migration & Two-Crate Architecture (`exert` + `exert-mcp`):**
+  - Renamed and migrated the repository to `exert` with isolated per-crate quality gates (`.exert.csv` + `.exert-mcp.jsonl`), flat module layout, and `crates.io` workspace path versioning.
+  - Built `#![no_std]` MCU targets cleanly as `rlib` without forcing global allocator or panic-handler definitions.
+- **Graph + Sparse-Vector Core & WASM ABI v1 (`exert`):**
+  - Introduced `MemStore` graph/FSA core, sparse integer vector indexing, WASM ABI v1 exports, and multi-language custom `op` examples.
+- **32/32 MCP Conformance & Workbench Polish (`exert-mcp`):**
+  - Isolated conformance traits with 32/32 MCP protocol verification, chunked SSE + `Last-Event-ID` replay, and built-in `exert_dry_run` simulation.
+  - Upgraded the classless web workbench with inline row editing, dry-run diff previews, Agent Simulator syntax highlighting, and hardened headless Chrome CDP lifecycle tests.
+- **CI, Coverage & Release Hardening:**
+  - Added `release-fast` local/CI profile split, parallel `exert-mcp` CI jobs, `cargo-llvm-cov` coverage gates, Biome linting, dependency freshness checks (`serde` `1.0.230`), and multi-target release verification.
+
+**Full Changelog**: https://github.com/gunawanwijaya/exert/compare/v0.3.0...v0.4.0
+
+---
+
+## [v0.3.0]
+
+**Full Changelog**: https://github.com/gunawanwijaya/edict/compare/v0.2.0...v0.3.0
+
+---
+
+## [v0.2.0]
+
+**Full Changelog**: https://github.com/gunawanwijaya/edict/compare/v0.1.0...v0.2.0
+
+---
+
+## [v0.1.0]
+
+**Full Changelog**: https://github.com/gunawanwijaya/edict/commits/v0.1.0
