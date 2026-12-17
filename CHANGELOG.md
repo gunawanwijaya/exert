@@ -5,9 +5,15 @@ Cutting a `vX.Y.Z` git tag automatically publishes the matching `## [vX.Y.Z]` se
 
 ## [v0.5.2] - 2026-12-17
 
-- **Single-File Admin UI Release Asset:** Bundled `admin.min.html` with inlined CSS/JS directly into `target/.cache/exert/bundle/admin.min.html` (no intermediate `.css`/`.js` artifacts) and attached it to GitHub Releases alongside `SHA256SUMS`.
-- **Root `.exert.rs` Automation Layout:** Moved `scripts/tool.rs` to `.exert.rs` (enforced by `X07`), fixed `Makefile` `web/icons.js` dependency, and added a fast `ui` subcommand.
-- **Dynamic OpenAPI Version Sync:** `schemas/openapi.admin.json` now reads its `info.version` directly from `Cargo.toml`.
+### Single-File Admin UI Release Asset & `.exert.rs` Layout
+
+- **Single-File `admin.min.html` Release Asset:** Piped `esbuild` output in memory to emit a single self-contained `target/.cache/exert/bundle/admin.min.html` (zero intermediate `.css`/`.js` files), attached it to GitHub Releases alongside `SHA256SUMS`, and aligned `src/serve/http.rs` and `web/admin/z_unit.test.mjs` to the unified bundle directory.
+- **Root `.exert.rs` Automation Layout:** Moved `scripts/tool.rs` to `.exert.rs` (enforced by `X07`), fixed `Makefile`'s `web/icons.js` prerequisite, and added a fast `ui` subcommand.
+- **Dynamic OpenAPI Version Sync:** `schemas/openapi.admin.json` now reads `info.version` directly from `Cargo.toml`.
+
+**Full Changelog**: https://github.com/gunawanwijaya/exert/compare/v0.5.1...v0.5.2
+
+---
 
 ## [v0.5.1] - 2026-12-16
 
