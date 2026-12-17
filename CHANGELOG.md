@@ -94,16 +94,33 @@ Cutting a `vX.Y.Z` git tag automatically publishes the matching `## [vX.Y.Z]` se
 
 ## [v0.3.0]
 
-**Full Changelog**: https://github.com/gunawanwijaya/edict/compare/v0.2.0...v0.3.0
+### Zero-Dep Core Split & 32/32 MCP Conformance
+
+- **Dual-Crate Split:** Separated the zero-dependency `edict` core and `wasm-abi` from `edict-mcp`.
+- **Modular Submodules & Web UI:** Refactored into `< 300 LOC` submodules with a bundled web UI and 32/32 MCP conformance checks.
+- **CI & Cold-Runner Hardening:** Restored tool cache download recipes in `Makefile` for cold CI runners, formatted the workspace with `cargo fmt`, and removed duplicate legacy v0.2 steps from `ci.yml`.
+
+**Full Changelog**: https://github.com/gunawanwijaya/exert/compare/v0.2.0...v0.3.0
 
 ---
 
 ## [v0.2.0]
 
-**Full Changelog**: https://github.com/gunawanwijaya/edict/compare/v0.1.0...v0.2.0
+### Stateful MCP Upstreams & High-Coverage Workbench
+
+- **Stateful MCP Upstreams:** Added persistent upstream MCP integration alongside the interactive workbench.
+- **Coverage Milestone:** Reached 95.10% test coverage across the `edict` v0.2.0 release.
+
+**Full Changelog**: https://github.com/gunawanwijaya/exert/compare/v0.1.0...v0.2.0
 
 ---
 
 ## [v0.1.0]
 
-**Full Changelog**: https://github.com/gunawanwijaya/edict/commits/v0.1.0
+### Initial Bootstrap — Rule Engine, MCP Workbench & Observability
+
+- **Core Bootstrap:** Initial `edict` v0 binary, JSON schema, `Makefile`, OpenTelemetry instrumentation, and unit/E2E test suites.
+- **MCP Workbench & Canon Staging:** Modular `< 200 LOC` MCP workbench with canon staging, NDJSON lifecycle, and dotdir law scanning.
+- **Observability & Load Testing:** Added Web RUM, k6 load test suite, 5-panel LGTM dashboard, and SHA-pinned self-testing GitHub Actions workflows.
+
+**Full Changelog**: https://github.com/gunawanwijaya/exert/commits/v0.1.0
