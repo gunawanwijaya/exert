@@ -58,6 +58,11 @@ jobs:
             rustup target add wasm32-unknown-unknown
             cargo rustc --lib --release --locked --no-default-features --features ffi --target wasm32-unknown-unknown --crate-type cdylib
             cp target/wasm32-unknown-unknown/release/exert.wasm dist/exert.wasm
+            npm --prefix web ci
+            mkdir -p target/.cache/exert/bin
+            rustc --edition 2024 -O --crate-name exert_tool .exert.rs -o target/.cache/exert/bin/tool
+            target/.cache/exert/bin/tool ui
+            cp target/.cache/exert/bundle/admin.min.html dist/admin.min.html
           fi
 
       - name: Upload artifact

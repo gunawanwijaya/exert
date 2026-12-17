@@ -6,9 +6,9 @@ SHELL       := /usr/bin/env bash
 .SHELLFLAGS := -eu -o pipefail -c
 JQ          := $(shell command -v jq >/dev/null 2>&1 && echo "jq -c ." || echo "cat")
 
-$(TOOL): scripts/tool.rs
+$(TOOL): .exert.rs
 	@mkdir -p $(dir $(TOOL))
-	@rustc --edition 2024 -O scripts/tool.rs -o $(TOOL)
+	@rustc --edition 2024 -O --crate-name exert_tool .exert.rs -o $(TOOL)
 
 build: $(TOOL)
 	@$(TOOL) build
@@ -37,10 +37,10 @@ clean: $(TOOL)
 purge: $(TOOL)
 	@$(TOOL) purge
 
-UI_BUNDLE := web/node_modules/.cache/exert/bundle/admin.min.html
+UI_BUNDLE := target/.cache/exert/bundle/admin.min.html
 
-$(UI_BUNDLE): web/admin/icons.js web/admin/index.html web/admin/index.css web/admin/index.js web/admin/src_highlight.js web/admin/src_graph.js $(TOOL)
-	@$(TOOL) size --check >/dev/null
+$(UI_BUNDLE): web/icons.js web/admin/index.html web/admin/index.css web/admin/index.js web/admin/src_highlight.js web/admin/src_graph.js $(TOOL)
+	@$(TOOL) ui
 
 serve: $(UI_BUNDLE)
 	@cargo build --profile release-fast --features mcp

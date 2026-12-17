@@ -211,7 +211,7 @@ describe("admin Layar workbench headless CDP integration", () => {
   }, async (t) => {
     const chromeBin = findChrome();
     const exertBin = path.join(REPO_ROOT, "target/release-fast/exert");
-    const uiHtmlPath = path.join(REPO_ROOT, "web/node_modules/.cache/exert/bundle/admin.min.html");
+    const uiHtmlPath = path.join(REPO_ROOT, "target/.cache/exert/bundle/admin.min.html");
     if (!chromeBin) {
       t.skip("No chromium/google-chrome binary found in PATH");
       return;

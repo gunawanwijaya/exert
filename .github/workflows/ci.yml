@@ -34,7 +34,7 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: ${{ runner.os }}-exert-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'src/**', 'scripts/**') }}
+          key: ${{ runner.os }}-exert-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'src/**', '.exert.rs') }}
           restore-keys: |
             ${{ runner.os }}-exert-
 

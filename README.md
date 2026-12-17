@@ -2,7 +2,7 @@
 
 <!-- doc-badges.md -->
 [![CI](https://github.com/gunawanwijaya/exert/actions/workflows/ci.yml/badge.svg)](https://github.com/gunawanwijaya/exert/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v0.5.1-orange)](https://github.com/gunawanwijaya/exert/releases)
+[![Release](https://img.shields.io/badge/release-v0.5.2-orange)](https://github.com/gunawanwijaya/exert/releases)
 [![Coverage](https://img.shields.io/badge/exert%20cov-86.60%25-brightgreen)](./QUALITY.md#15-rust-coverage-unit-cover-rustmd)
 [![no_std](https://img.shields.io/badge/lite-no__std%20%2B%20wasm32-blue)](#cargo-features)
 [![Unsafe](https://img.shields.io/badge/unsafe-quarantined-success)](./.exert.jsonl)
@@ -59,7 +59,7 @@ exert serve --stdio                                 # Strict JSON-RPC 2.0 stdio 
 <!-- bench-size.md -->
 | Artifact | Raw Size | Gzip (L9) | Budget |
 | :--- | ---: | ---: | ---: |
-| `exert` (release CLI) | **`1,182,872 B`** | `564,019 B` | `<= 2,000,000 B` |
+| `exert` (release CLI) | **`1,182,872 B`** | `564,013 B` | `<= 2,000,000 B` |
 | `exert.wasm` (`wasm32` `ffi`) | **`268,528 B`** | `92,394 B` | `<= 350,000 B` |
 | `admin.min.html` (`web/` + `lmnop`) | **`247,305 B`** | `81,541 B` | `<= 524,288 B` |
 <!-- /bench-size.md -->
@@ -69,8 +69,8 @@ exert serve --stdio                                 # Strict JSON-RPC 2.0 stdio 
 <!-- bench-exert-core.md -->
 | Workload | Throughput | Elapsed | Detail |
 | :--- | ---: | ---: | :--- |
-| 1. Parse + Kahn validate (401 nodes x 50) | `269 runs/s` | `185.74 ms` | `fp=e8167369` |
-| 2. Two-phase FSA step (2000 transitions) | `80,040 steps/s` | `24.99 ms` | `gates+effects=2` |
+| 1. Parse + Kahn validate (401 nodes x 50) | `24 runs/s` | `2046.58 ms` | `fp=e8167369` |
+| 2. Two-phase FSA step (2000 transitions) | `57,065 steps/s` | `35.05 ms` | `gates+effects=2` |
 <!-- /bench-exert-core.md -->
 
 Full quality gates and test audit matrix live in [`QUALITY.md`](./QUALITY.md).

@@ -3,6 +3,12 @@
 All notable changes to `exert` are documented in this file.
 Cutting a `vX.Y.Z` git tag automatically publishes the matching `## [vX.Y.Z]` section to GitHub Releases.
 
+## [v0.5.2] - 2026-12-17
+
+- **Single-File Admin UI Release Asset:** Bundled `admin.min.html` with inlined CSS/JS directly into `target/.cache/exert/bundle/admin.min.html` (no intermediate `.css`/`.js` artifacts) and attached it to GitHub Releases alongside `SHA256SUMS`.
+- **Root `.exert.rs` Automation Layout:** Moved `scripts/tool.rs` to `.exert.rs` (enforced by `X07`), fixed `Makefile` `web/icons.js` dependency, and added a fast `ui` subcommand.
+- **Dynamic OpenAPI Version Sync:** `schemas/openapi.admin.json` now reads its `info.version` directly from `Cargo.toml`.
+
 ## [v0.5.1] - 2026-12-16
 
 ### Documentation, Packaging & Public API Polish

@@ -231,7 +231,7 @@ fn handle_client(hub: &SessionHub, mut stream: TcpStream) {
                 .ok()
                 .and_then(|p| fs::read(p).ok())
                 .or_else(|| fs::read("admin.min.html").ok())
-                .or_else(|| fs::read("web/node_modules/.cache/exert/bundle/admin.min.html").ok());
+                .or_else(|| fs::read("target/.cache/exert/bundle/admin.min.html").ok());
             if let Some(body) = disk_html {
                 write_response(
                     &mut stream,

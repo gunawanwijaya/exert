@@ -54,7 +54,7 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- bench-size.md -->
 | Artifact | Raw Size | Gzip (L9) | Budget |
 | :--- | ---: | ---: | ---: |
-| `exert` (release CLI) | **`1,182,872 B`** | `564,019 B` | `<= 2,000,000 B` |
+| `exert` (release CLI) | **`1,182,872 B`** | `564,013 B` | `<= 2,000,000 B` |
 | `exert.wasm` (`wasm32` `ffi`) | **`268,528 B`** | `92,394 B` | `<= 350,000 B` |
 | `admin.min.html` (`web/` + `lmnop`) | **`247,305 B`** | `81,541 B` | `<= 524,288 B` |
 <!-- /bench-size.md -->
@@ -64,8 +64,8 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- bench-exert-core.md -->
 | Workload | Throughput | Elapsed | Detail |
 | :--- | ---: | ---: | :--- |
-| 1. Parse + Kahn validate (401 nodes x 50) | `269 runs/s` | `185.74 ms` | `fp=e8167369` |
-| 2. Two-phase FSA step (2000 transitions) | `80,040 steps/s` | `24.99 ms` | `gates+effects=2` |
+| 1. Parse + Kahn validate (401 nodes x 50) | `24 runs/s` | `2046.58 ms` | `fp=e8167369` |
+| 2. Two-phase FSA step (2000 transitions) | `57,065 steps/s` | `35.05 ms` | `gates+effects=2` |
 <!-- /bench-exert-core.md -->
 
 ## 4. Core Unit Test Matrix (`unit-exert-core.md`)

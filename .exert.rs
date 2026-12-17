@@ -167,7 +167,7 @@ fn gzip_size(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-fn build_ui_bundle(_bundle_dir: &Path, rows: &mut Vec<String>, failures: &mut Vec<String>) {
+fn build_ui_bundle(bundle_dir: &Path, rows: &mut Vec<String>, failures: &mut Vec<String>) {
     let esbuild = Path::new("web/node_modules/.bin/esbuild");
     let entry_js = Path::new("web/admin/index.js");
     let entry_css = Path::new("web/admin/index.css");
@@ -175,13 +175,11 @@ fn build_ui_bundle(_bundle_dir: &Path, rows: &mut Vec<String>, failures: &mut Ve
     if !esbuild.is_file() || !entry_js.is_file() || !entry_css.is_file() || !index_html.is_file() {
         return;
     }
-    let web_bundle_dir = Path::new("web/node_modules/.cache/exert/bundle");
-    let _ = fs::create_dir_all(web_bundle_dir);
-    let js_out = web_bundle_dir.join("admin.min.js");
-    let css_out = web_bundle_dir.join("admin.min.css");
+    let _ = fs::create_dir_all(bundle_dir);
+    let _ = fs::remove_dir_all("web/node_modules/.cache/exert");
     let esbuild_str = esbuild.to_string_lossy();
 
-    let ok_js = exec_status(
+    let Ok(js) = exec_output(
         &esbuild_str,
         &[
             "web/admin/index.js",
@@ -189,26 +187,18 @@ fn build_ui_bundle(_bundle_dir: &Path, rows: &mut Vec<String>, failures: &mut Ve
             "--minify",
             "--format=esm",
             "--target=esnext",
-            &format!("--outfile={}", js_out.display()),
         ],
-    )
-    .is_ok();
-    let ok_css = exec_status(
-        &esbuild_str,
-        &[
-            "web/admin/index.css",
-            "--bundle",
-            "--minify",
-            &format!("--outfile={}", css_out.display()),
-        ],
-    )
-    .is_ok();
-    if !ok_js || !ok_css {
-        failures.push(String::from("[X03] esbuild failed while packing web/admin/"));
+    ) else {
+        failures.push(String::from("[X03] esbuild failed while bundling web/admin/index.js"));
         return;
-    }
-    let js = fs::read_to_string(&js_out).unwrap_or_default();
-    let css = fs::read_to_string(&css_out).unwrap_or_default();
+    };
+    let Ok(css) = exec_output(
+        &esbuild_str,
+        &["web/admin/index.css", "--bundle", "--minify"],
+    ) else {
+        failures.push(String::from("[X03] esbuild failed while bundling web/admin/index.css"));
+        return;
+    };
     let tpl_src = fs::read_to_string(index_html).unwrap_or_default();
     let defs_block = tpl_src
         .find("<div hidden id=\"definitions\">")
@@ -221,7 +211,7 @@ fn build_ui_bundle(_bundle_dir: &Path, rows: &mut Vec<String>, failures: &mut Ve
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>exert workbench</title><style>{css}</style></head><body><div id=\"app\"></div>{defs_block}<script type=\"module\">{js}</script></body></html>\n"
     );
-    let ui_path = web_bundle_dir.join("admin.min.html");
+    let ui_path = bundle_dir.join("admin.min.html");
     if let Err(e) = fs::write(&ui_path, html) {
         failures.push(format!("[X03] write admin.min.html: {e}"));
         return;
@@ -666,7 +656,7 @@ fn check_x05() -> Result<(), String> {
 }
 
 fn check_x07() -> Result<(), String> {
-    for banned in [".cache", "coverage", ".exert.csv", ".exert-mcp.jsonl", "crates"] {
+    for banned in [".cache", "coverage", ".exert.csv", ".exert-mcp.jsonl", "crates", "scripts"] {
         if Path::new(banned).exists() {
             return Err(format!(
                 "[X07] legacy/ephemeral path './{banned}' found at root; use target/.cache/exert/"
@@ -1365,8 +1355,12 @@ fn render_openapi_json(schemas: &[SchemaDef], routes: &[RouteDef]) -> String {
         ));
     }
 
+    let ver = fs::read_to_string("Cargo.toml")
+        .ok()
+        .and_then(|c| c.lines().find_map(|l| l.trim().strip_prefix("version = ").map(|v| v.trim().trim_matches('"').to_string())))
+        .unwrap_or_else(|| String::from("0.5.1"));
     format!(
-        "{{\n  \"openapi\": \"3.1.0\",\n  \"info\": {{\n    \"title\": \"exert Admin & FSA Workbench API\",\n    \"version\": \"0.5.1\"\n  }},\n  \"paths\": {{\n{}\n  }},\n  \"components\": {{\n    \"securitySchemes\": {{\n      \"cookieAuth\": {{ \"type\": \"apiKey\", \"in\": \"cookie\", \"name\": \"exert_session\" }},\n      \"bearerAuth\": {{ \"type\": \"http\", \"scheme\": \"bearer\" }}\n    }},\n    \"schemas\": {{\n{}\n    }}\n  }}\n}}\n",
+        "{{\n  \"openapi\": \"3.1.0\",\n  \"info\": {{\n    \"title\": \"exert Admin & FSA Workbench API\",\n    \"version\": \"{ver}\"\n  }},\n  \"paths\": {{\n{}\n  }},\n  \"components\": {{\n    \"securitySchemes\": {{\n      \"cookieAuth\": {{ \"type\": \"apiKey\", \"in\": \"cookie\", \"name\": \"exert_session\" }},\n      \"bearerAuth\": {{ \"type\": \"http\", \"scheme\": \"bearer\" }}\n    }},\n    \"schemas\": {{\n{}\n    }}\n  }}\n}}\n",
         path_entries.join(",\n"),
         comp_entries.join(",\n")
     )
@@ -1414,7 +1408,7 @@ fn pascal_case(s: &str) -> String {
 fn render_dts(schemas: &[SchemaDef], routes: &[RouteDef]) -> String {
     let ind = detect_ts_indent();
     let mut blocks = vec![
-        String::from("// Auto-generated by scripts/tool.rs from src/serve/admin_api.rs. Do not edit."),
+        String::from("// Auto-generated by .exert.rs from src/serve/admin_api.rs. Do not edit."),
         format!(
             "export interface ExertError {{\n{ind}code: string;\n{ind}id?: string;\n{ind}msg: string[];\n{ind}detail?: unknown;\n}}"
         ),
@@ -1542,6 +1536,17 @@ fn main() -> ExitCode {
         Some("check") => cmd_check(),
         Some("clean") => cmd_clean(),
         Some("purge") => cmd_purge(),
+        Some("ui") => {
+            let dir = flag_val(&args[1..], "--bundle-dir").unwrap_or(DEFAULT_BUNDLE_DIR);
+            let mut rows = Vec::new();
+            let mut failures = Vec::new();
+            build_ui_bundle(Path::new(dir), &mut rows, &mut failures);
+            if failures.is_empty() {
+                Ok(())
+            } else {
+                Err(failures.join("\n"))
+            }
+        }
         Some("size") => cmd_size(&args[1..]),
         Some("actions") => cmd_actions(write),
         Some("cov") => cmd_cov(&args[1..]),
