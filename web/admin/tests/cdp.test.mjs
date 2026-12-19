@@ -11,11 +11,14 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../../..");
 
 function findChrome() {
-  for (const bin of ["chromium", "chromium-browser", "google-chrome", "google-chrome-stable"]) {
+  if (process.env.CHROME_BIN && fs.existsSync(process.env.CHROME_BIN)) {
+    return process.env.CHROME_BIN;
+  }
+  for (const bin of ["google-chrome-stable", "google-chrome", "chromium", "chromium-browser"]) {
     for (const dir of (process.env.PATH ?? "").split(":")) {
       if (!dir) continue;
       const full = path.join(dir, bin);
-      if (fs.existsSync(full)) return full;
+      if (fs.existsSync(full) && fs.statSync(full).isFile()) return full;
     }
   }
   return null;
@@ -50,9 +53,33 @@ async function waitForHttp(url, timeoutMs = 8000, proc = null) {
   throw new Error(`Timed out waiting for ${url}`);
 }
 
+async function waitForCdpPage(port, timeoutMs = 25_000, proc = null) {
+  const url = `http://127.0.0.1:${port}/json/list`;
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (proc && proc.exitCode !== null) {
+      throw new Error(`Process exited early with code ${proc.exitCode}`);
+    }
+    try {
+      const res = await fetch(url);
+      if (res.ok) {
+        const targets = await res.json();
+        const page = Array.isArray(targets)
+          ? targets.find((x) => x?.type === "page" && x?.webSocketDebuggerUrl)
+          : null;
+        if (page) return page;
+      }
+    } catch {
+      // retry until CDP page target is ready
+    }
+    await new Promise((r) => setTimeout(r, 80));
+  }
+  throw new Error(`Timed out waiting for CDP page target at ${url}`);
+}
+
 describe("admin lmnop@0.6.0 headless CDP verification (fail-closed)", () => {
   it("verifies release drop-in admin.min.html, 6 KPIs, OTel tab, default Okabe-Ito CVD palette, synced records sash, meta row, Files tab, (n)/(m) graph ports, FSA, MCP & 0 browser errors", {
-    timeout: 30_000,
+    timeout: 60_000,
   }, async () => {
     const chromeBin = findChrome();
     const releaseBin = path.join(REPO_ROOT, "target/release/exert");
@@ -174,17 +201,26 @@ describe("admin lmnop@0.6.0 headless CDP verification (fail-closed)", () => {
         [
           "--headless=new",
           "--no-sandbox",
+          "--disable-setuid-sandbox",
+          "--disable-dev-shm-usage",
           "--disable-gpu",
           "--no-first-run",
+          "--no-default-browser-check",
+          "--disable-background-networking",
+          "--disable-extensions",
+          "--disable-sync",
+          "--password-store=basic",
+          "--use-mock-keychain",
           "--disable-crash-reporter",
           "--disable-breakpad",
+          "--remote-debugging-address=127.0.0.1",
           `--user-data-dir=${chromeProfile}`,
           `--remote-debugging-port=${cdpPort}`,
           "--window-size=1366,900",
           "about:blank",
         ],
         {
-          stdio: ["ignore", "ignore", "pipe"],
+          stdio: ["ignore", "pipe", "pipe"],
           env: {
             ...process.env,
             TMPDIR: chromeTmp,
@@ -193,25 +229,21 @@ describe("admin lmnop@0.6.0 headless CDP verification (fail-closed)", () => {
           },
         },
       );
+      chrome.stdout?.on("data", (d) => {
+        chromeErr += String(d);
+      });
       chrome.stderr?.on("data", (d) => {
         chromeErr += String(d);
       });
 
-      await waitForHttp(`http://127.0.0.1:${appPort}/admin`, 8000, server).catch((err) => {
+      await waitForHttp(`http://127.0.0.1:${appPort}/admin`, 15_000, server).catch((err) => {
         throw new Error(`${err.message}\nserver output: ${serverOut.trim()}`);
       });
-      const listRes = await waitForHttp(
-        `http://127.0.0.1:${cdpPort}/json/list`,
-        8000,
-        chrome,
-      ).catch((err) => {
+      const page = await waitForCdpPage(cdpPort, 25_000, chrome).catch((err) => {
         throw new Error(
-          `${err.message}\nchrome exit=${chrome?.exitCode} stderr: ${chromeErr.trim()}`,
+          `${err.message}\nchrome bin=${chromeBin} exit=${chrome?.exitCode} out: ${chromeErr.trim()}`,
         );
       });
-      const targets = await listRes.json();
-      const page = targets.find((x) => x.type === "page");
-      assert.ok(page?.webSocketDebuggerUrl, "Expected CDP page target");
 
       ws = new WebSocket(page.webSocketDebuggerUrl);
       await new Promise((res, rej) => {
