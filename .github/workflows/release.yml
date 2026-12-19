@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - "v*"
+  release:
+    types: [published]
 
 permissions:
   contents: write
@@ -15,6 +17,7 @@ env:
 jobs:
   build:
     name: build ${{ matrix.target }}
+    if: github.event_name == 'push'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -36,6 +39,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Setup Node.js 26 (Linux UI bundle)
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
       - name: Verify tag matches Cargo.toml version
         shell: bash
         run: |
@@ -49,7 +60,7 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }}
 
-      - name: Stage binary & wasm32 artifacts
+      - name: Stage binary, wasm32 & admin.min.html artifacts
         shell: bash
         run: |
           mkdir -p dist
@@ -72,7 +83,8 @@ jobs:
           path: dist/*
 
   publish:
-    name: publish github release
+    name: stage draft github release
+    if: github.event_name == 'push'
     needs: [build]
     runs-on: ubuntu-latest
     steps:
@@ -91,56 +103,38 @@ jobs:
           test -n "$(ls -A /tmp/release-assets)"
           (cd /tmp/release-assets && sha256sum * > SHA256SUMS)
 
-      - name: Checkout CHANGELOG.md & extract release notes
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: CHANGELOG.md
-          sparse-checkout-cone-mode: false
-
-      - name: Extract notes to /tmp
-        shell: bash
-        run: |
-          TAG="${{ github.ref_name }}"
-          rm -f /tmp/RELEASE_NOTES.md
-          if [ -f CHANGELOG.md ]; then
-            awk -v ver="$TAG" '
-              $0 ~ "^## \\[" ver "\\]" { found=1; next }
-              found && (/^## \[/ || /^---$/) { exit }
-              found { print }
-            ' CHANGELOG.md > /tmp/RELEASE_NOTES.md
-          fi
-
-      - name: Publish GitHub Release
+      - name: Create or update Draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${{ github.ref_name }}"
-          NOTES_ARGS=(--generate-notes)
-          if [ -s /tmp/RELEASE_NOTES.md ]; then
-            NOTES_ARGS=(--notes-file /tmp/RELEASE_NOTES.md)
-          fi
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" /tmp/release-assets/* --repo "${{ github.repository }}" --clobber
-            if [ -s /tmp/RELEASE_NOTES.md ]; then
-              gh release edit "$TAG" --repo "${{ github.repository }}" --title "$TAG" --notes-file /tmp/RELEASE_NOTES.md
-            fi
           else
-            gh release create "$TAG" /tmp/release-assets/* --repo "${{ github.repository }}" --title "$TAG" "${NOTES_ARGS[@]}"
+            gh release create "$TAG" /tmp/release-assets/* --repo "${{ github.repository }}" --title "$TAG" --draft --generate-notes
           fi
 
   publish-crate:
-    name: publish exert library to crates.io
-    needs: [build]
+    name: publish exert library to crates.io (on verified release publish)
+    if: github.event_name == 'release'
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.release.tag_name }}
 
       - name: Publish to crates.io
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
-          VER="${GITHUB_REF_NAME#v}"
+          TAG="${{ github.event.release.tag_name }}"
+          VER="${TAG#v}"
+          PKG_VER="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          if [ "$VER" != "$PKG_VER" ]; then
+            echo "Release tag $TAG != Cargo.toml version $PKG_VER" >&2
+            exit 1
+          fi
           if curl -fsSL -A "exert-ci (github.com/gunawanwijaya/exert)" "https://crates.io/api/v1/crates/exert/$VER" >/dev/null 2>&1; then
             echo "exert@$VER already exists on crates.io; skipping upload."
           elif [ -n "$CARGO_REGISTRY_TOKEN" ]; then

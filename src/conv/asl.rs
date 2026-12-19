@@ -1,6 +1,6 @@
 //! AWS Step Functions (Amazon States Language JSON) <-> `.exert.jsonl` transducer.
 
-use crate::model::{ExertError, Record};
+use crate::model::{ExertError, OnDisabled, Record};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -42,12 +42,16 @@ pub fn from_asl(input: &str) -> Result<Vec<Record>, ExertError> {
                 records.push(Record::Tool {
                     id: tid.clone(),
                     enabled: true,
+                    on_disabled: OnDisabled::Reject,
                     r#override: false,
                     cmd: None,
                     op: Some(res),
                     args: None,
                     stdin: None,
+                    env: BTreeMap::new(),
+                    needs: Vec::new(),
                     timeout_ms: None,
+                    tags: BTreeMap::new(),
                     desc: None,
                 });
                 let fault_to = st
@@ -73,6 +77,7 @@ pub fn from_asl(input: &str) -> Result<Vec<Record>, ExertError> {
                     gates: Vec::new(),
                     effects: alloc::vec![tid],
                     fault_to,
+                    tags: BTreeMap::new(),
                     desc: None,
                 });
             }
@@ -87,13 +92,16 @@ pub fn from_asl(input: &str) -> Result<Vec<Record>, ExertError> {
                         records.push(Record::Gate {
                             id: gid.clone(),
                             enabled: true,
+                            on_disabled: OnDisabled::Reject,
                             r#override: false,
                             cmd: None,
                             op: Some(String::from("asl.choice")),
                             args: Some(alloc::vec![ch.clone()]),
                             stdin: None,
+                            env: BTreeMap::new(),
+                            needs: Vec::new(),
                             timeout_ms: None,
-                            global: Some(false),
+                            tags: BTreeMap::new(),
                             desc: None,
                         });
                         records.push(Record::Edge {
@@ -107,6 +115,7 @@ pub fn from_asl(input: &str) -> Result<Vec<Record>, ExertError> {
                             gates: alloc::vec![gid],
                             effects: Vec::new(),
                             fault_to: None,
+                            tags: BTreeMap::new(),
                             desc: None,
                         });
                     }
@@ -123,6 +132,7 @@ pub fn from_asl(input: &str) -> Result<Vec<Record>, ExertError> {
                         gates: Vec::new(),
                         effects: Vec::new(),
                         fault_to: None,
+                        tags: BTreeMap::new(),
                         desc: None,
                     });
                 }
@@ -140,6 +150,7 @@ pub fn from_asl(input: &str) -> Result<Vec<Record>, ExertError> {
                         gates: Vec::new(),
                         effects: Vec::new(),
                         fault_to: None,
+                        tags: BTreeMap::new(),
                         desc: None,
                     });
                 }

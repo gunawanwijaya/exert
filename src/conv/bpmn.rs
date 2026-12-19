@@ -1,7 +1,7 @@
 //! BPMN 2.0 XML <-> `.exert.jsonl` record transducer.
 
 use crate::conv::xml::{parse_xml, xml_escape};
-use crate::model::{ExertError, Record};
+use crate::model::{ExertError, OnDisabled, Record};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -23,7 +23,6 @@ pub fn from_bpmn(input: &str) -> Result<Vec<Record>, ExertError> {
         session_env: None,
     });
 
-    // Collect executable task nodes (serviceTask / scriptTask / userTask / task).
     let mut task_ids = BTreeSet::new();
     for tag in ["serviceTask", "scriptTask", "userTask", "task"] {
         let mut nodes = Vec::new();
@@ -34,19 +33,22 @@ pub fn from_bpmn(input: &str) -> Result<Vec<Record>, ExertError> {
                 records.push(Record::Tool {
                     id: format!("task_{id}"),
                     enabled: true,
+                    on_disabled: OnDisabled::Reject,
                     r#override: false,
                     cmd: None,
                     op: Some(format!("bpmn.{tag}")),
                     args: Some(alloc::vec![Value::String(id.to_string())]),
                     stdin: None,
+                    env: BTreeMap::new(),
+                    needs: Vec::new(),
                     timeout_ms: None,
+                    tags: BTreeMap::new(),
                     desc: n.attr("name").map(String::from),
                 });
             }
         }
     }
 
-    // Collect boundaryError/boundaryEvent -> fault_to targets.
     let mut boundary_host: BTreeMap<String, String> = BTreeMap::new();
     let mut boundaries = Vec::new();
     root.find_all("boundaryEvent", &mut boundaries);
@@ -94,13 +96,16 @@ pub fn from_bpmn(input: &str) -> Result<Vec<Record>, ExertError> {
             records.push(Record::Gate {
                 id: gid.clone(),
                 enabled: true,
+                on_disabled: OnDisabled::Reject,
                 r#override: false,
                 cmd: None,
                 op: Some(String::from("bpmn.cond")),
                 args: Some(alloc::vec![Value::String(cond.text.clone())]),
                 stdin: None,
+                env: BTreeMap::new(),
+                needs: Vec::new(),
                 timeout_ms: None,
-                global: Some(false),
+                tags: BTreeMap::new(),
                 desc: Some(format!("BPMN condition for {id}")),
             });
             gates.push(gid);
@@ -123,6 +128,7 @@ pub fn from_bpmn(input: &str) -> Result<Vec<Record>, ExertError> {
             gates,
             effects,
             fault_to: host_fault_to.get(tgt).cloned(),
+            tags: BTreeMap::new(),
             desc: None,
         });
         flow_idx += 1;

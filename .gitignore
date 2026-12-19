@@ -2,3 +2,7 @@ target/
 web/node_modules/
 .exert.env
 *.exert.env
+examples/**/target/
+examples/**/Cargo.lock
+tests/otel-parity/target/
+tests/otel-parity/Cargo.lock

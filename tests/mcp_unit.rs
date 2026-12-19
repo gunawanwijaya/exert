@@ -115,7 +115,7 @@ fn positive_mcp_initialize_tools_resources_completions_and_prompts() {
         stage.response.unwrap()["result"]["structuredContent"]["data"]["staged"],
         1
     );
-    assert!(!hub.canon_snapshot().execs["staged_g"].enabled);
+    assert!(!hub.canon_snapshot().execs["staged_g"].is_enabled());
 
     // Resources, templates, read, subscribe, completions, prompts, logging/setLevel
     let tpls = dispatch_rpc(
@@ -217,14 +217,14 @@ fn positive_mcp_http_roundtrip_and_api_save_csrf_guard() {
     assert!(init_res.starts_with("HTTP/1.1 200 OK"));
     assert!(init_res.contains("Mcp-Session-Id:"));
 
-    // 2. POST /api/save rejected without CSRF
+    // 2. POST /admin/save rejected without CSRF
     let bad_save = http_req(
         addr,
-        "POST /api/save HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}",
+        "POST /admin/save HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}",
     );
     assert!(bad_save.starts_with("HTTP/1.1 403 Forbidden"));
 
-    // 3. POST /api/save succeeds with valid CSRF + matching fingerprint
+    // 3. POST /admin/save succeeds with valid CSRF + matching fingerprint
     let save_body = serde_json::to_string(&json!({
         "fingerprint": fp,
         "content": "{\"kind\":\"gate\",\"id\":\"g2\",\"cmd\":[\"true\"]}\n"
@@ -233,7 +233,7 @@ fn positive_mcp_http_roundtrip_and_api_save_csrf_guard() {
     let ok_save = http_req(
         addr,
         &format!(
-            "POST /api/save HTTP/1.1\r\nHost: localhost\r\nX-Exert-Csrf: {csrf}\r\nContent-Length: {}\r\n\r\n{save_body}",
+            "POST /admin/save HTTP/1.1\r\nHost: localhost\r\nX-Exert-Csrf: {csrf}\r\nContent-Length: {}\r\n\r\n{save_body}",
             save_body.len()
         ),
     );
@@ -449,7 +449,7 @@ fn positive_and_negative_mcp_rpc_and_http_edge_branches() {
             .is_object()
     );
 
-    // HTTP endpoints: GET /, GET /api/canon, POST /api/save error codes (400/409/422), POST /mcp SSE + 202 + 400, GET /mcp 405, DELETE /mcp, 404
+    // HTTP endpoints: GET /, GET /admin/canon, POST /admin/save error codes (400/409/422), POST /mcp SSE + 202 + 400, GET /mcp 405, DELETE /mcp, 404
     let (listener, addr) = bind_http_listener(Some(0)).expect("bind");
     let hub_srv = Arc::clone(&hub);
     thread::spawn(move || serve_http_loop(hub_srv, listener));
@@ -466,7 +466,7 @@ fn positive_and_negative_mcp_rpc_and_http_edge_branches() {
     let fp = hub.canon_snapshot().fingerprint.clone();
 
     assert!(req(addr, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").starts_with("HTTP/1.1 200 OK"));
-    assert!(req(addr, "GET /api/canon HTTP/1.1\r\nHost: localhost\r\n\r\n").contains(&fp));
+    assert!(req(addr, "GET /admin/canon HTTP/1.1\r\nHost: localhost\r\n\r\n").contains(&fp));
     assert!(
         req(addr, "GET /missing HTTP/1.1\r\nHost: localhost\r\n\r\n")
             .starts_with("HTTP/1.1 404 Not Found")
@@ -483,11 +483,11 @@ fn positive_and_negative_mcp_rpc_and_http_edge_branches() {
         .starts_with("HTTP/1.1 200 OK")
     );
 
-    // /api/save error paths
+    // /admin/save error paths
     assert!(
         req(
             addr,
-            &format!("POST /api/save HTTP/1.1\r\nHost: localhost\r\nX-Exert-Csrf: {csrf}\r\nContent-Length: 3\r\n\r\nbad")
+            &format!("POST /admin/save HTTP/1.1\r\nHost: localhost\r\nX-Exert-Csrf: {csrf}\r\nContent-Length: 3\r\n\r\nbad")
         )
         .starts_with("HTTP/1.1 400 Bad Request")
     );
@@ -495,7 +495,7 @@ fn positive_and_negative_mcp_rpc_and_http_edge_branches() {
     assert!(
         req(
             addr,
-            &format!("POST /api/save HTTP/1.1\r\nHost: localhost\r\nX-Exert-Csrf: {csrf}\r\nContent-Length: {}\r\n\r\n{stale}", stale.len())
+            &format!("POST /admin/save HTTP/1.1\r\nHost: localhost\r\nX-Exert-Csrf: {csrf}\r\nContent-Length: {}\r\n\r\n{stale}", stale.len())
         )
         .starts_with("HTTP/1.1 409 Conflict")
     );
@@ -504,7 +504,7 @@ fn positive_and_negative_mcp_rpc_and_http_edge_branches() {
     assert!(
         req(
             addr,
-            &format!("POST /api/save HTTP/1.1\r\nHost: localhost\r\nX-Exert-Csrf: {csrf}\r\nContent-Length: {}\r\n\r\n{invalid_content}", invalid_content.len())
+            &format!("POST /admin/save HTTP/1.1\r\nHost: localhost\r\nX-Exert-Csrf: {csrf}\r\nContent-Length: {}\r\n\r\n{invalid_content}", invalid_content.len())
         )
         .starts_with("HTTP/1.1 422 Unprocessable Entity")
     );
@@ -808,6 +808,11 @@ fn positive_and_negative_serve_auth_and_acl() {
             "E_UNKNOWN_ACL",
         ),
         (
+            r#"{"kind":"acl","id":"r","allow":["mcp:call:nonexistent_tool"]}
+{"kind":"actor","id":"a","roles":["r"],"token_env":"TOK_Z"}"#,
+            "E_ACL_UNKNOWN_TARGET",
+        ),
+        (
             r#"{"kind":"acl","id":"r","allow":["*"]}
 {"kind":"actor","id":"neither","roles":["r"]}"#,
             "E_SCHEMA_ACTOR_CRED",
@@ -931,11 +936,12 @@ fn positive_and_negative_admin_openapi_contract_and_auth() {
 
     let canon_body = [
         json!({"kind":"meta","initial":"draft","session_env":"CUSTOM_SESS_KEY"}).to_string(),
-        json!({"kind":"gate","id":"g.ok","cmd":["true"],"global":false}).to_string(),
+        json!({"kind":"gate","id":"g.ok","cmd":["true"],"tags":{"speed":"fast"}}).to_string(),
+        json!({"kind":"tool","id":"t.secret_eff","cmd":["echo","eff"]}).to_string(),
         json!({"kind":"edge","id":"e.submit","from":"draft","on":"submit","to":"review","gates":["g.ok"]}).to_string(),
         json!({"kind":"acl","id":"role.admin","allow":["admin:*","probe:*","step:*","mcp:*"]}).to_string(),
         json!({"kind":"acl","id":"role.viewer","allow":["admin:read","probe:draft"]}).to_string(),
-        json!({"kind":"acl","id":"role.agent","allow":["mcp:*"]}).to_string(),
+        json!({"kind":"acl","id":"role.agent","allow":["mcp:rpc","mcp:sse","mcp:session","mcp:call:exert_*"]}).to_string(),
         json!({"kind":"actor","id":"human.admin","roles":["role.admin"],"kdf_env":"CUSTOM_ADMIN_PHC"}).to_string(),
         json!({"kind":"actor","id":"human.viewer","roles":["role.viewer"],"kdf_env":"CUSTOM_VIEWER_PHC"}).to_string(),
         json!({"kind":"actor","id":"agent.ci","roles":["role.agent"],"token_env":"CUSTOM_AGENT_SHA"}).to_string(),
@@ -1197,6 +1203,53 @@ fn positive_and_negative_admin_openapi_contract_and_auth() {
     );
     assert_eq!(mcp_ok, 200);
     assert!(mcp_body.contains("protocolVersion"));
+
+    // 6b. Removed legacy /api/* aliases return 404; /admin/check + /admin/otel/buffer + /admin/sse?oneshot=1 succeed
+    let (legacy_code, _, _) =
+        http_call(port, "GET", "/api/canon", &[("Cookie", &admin_cookie)], "");
+    assert_eq!(legacy_code, 404);
+
+    let (chk_code, _, chk_body) = http_call(
+        port,
+        "POST",
+        "/admin/check",
+        &[("Cookie", &admin_cookie), ("X-Exert-Csrf", &csrf)],
+        r#"{"filters":["speed=fast"],"jobs":2}"#,
+    );
+    assert_eq!(chk_code, 200);
+    assert!(chk_body.contains("g.ok"));
+
+    let (otel_code, _, otel_body) = http_call(
+        port,
+        "GET",
+        "/admin/otel/buffer?limit=50",
+        &[("Cookie", &admin_cookie)],
+        "",
+    );
+    assert_eq!(otel_code, 200);
+    assert!(otel_body.contains("exec.node.g.ok"));
+
+    let (sse_code, _, sse_body) = http_call(
+        port,
+        "GET",
+        "/admin/sse?after_seq=0&oneshot=1",
+        &[("Cookie", &admin_cookie)],
+        "",
+    );
+    assert_eq!(sse_code, 200);
+    assert!(sse_body.contains("event: otel"));
+
+    // 6c. Agent with mcp:call:exert_* cannot invoke raw effect tool t.secret_eff directly
+    let call_raw = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"t.secret_eff","arguments":{}}}"#;
+    let (raw_code, _, raw_body) = http_call(
+        port,
+        "POST",
+        "/mcp",
+        &[("Authorization", &bearer)],
+        call_raw,
+    );
+    assert_eq!(raw_code, 200);
+    assert!(raw_body.contains("E_FORBIDDEN"));
 
     // 7. Logout clears session cookie
     let (logout_code, logout_hdrs, _) = http_call(

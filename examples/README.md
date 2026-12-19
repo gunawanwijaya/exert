@@ -1,8 +1,14 @@
-# exert v0.5.0 Examples
+# exert v0.6.0 Examples
 
-Runnable examples covering the four release & runtime surfaces:
+Runnable examples covering the four user-facing runtime surfaces of `exert v0.6.0`. Each directory is self-contained with its own guide, commands, tradeoffs, and limitations.
 
-- **`cli-fsa/`** — CLI binary workflow validation, FSA probe/dry-run/step, and `exert conv` export.
-- **`rust-lib/`** — In-process `lite` Sans-I/O embedding (`Canon::parse_sources` + `Session::step` / `next_action` / `resume`) with custom `op` handlers.
-- **`wasm-node/`** — Zero-dependency Node.js host driving `exert.wasm` over the packed `(ptr << 32) | len` `exert_call` coroutine ABI.
-- **`mcp-serve/`** — Local MCP HTTP/SSE workbench with ACL/auth, optional `admin.min.html` UI addon, and OTLP telemetry tee.
+## Choosing a Runtime Surface
+
+| Example | Surface | Requirements | Footprint | Best For | Key Limitations |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [`cli-fsa/`](./cli-fsa/README.md) | Native CLI (`exert`) | `exert` binary, POSIX shell | ~1.3 MB binary | CI gate pipelines, git hooks, release-state transitions, workflow conversion (`conv`) | Subprocess spawn overhead per `cmd` node; requires local OS binaries |
+| [`rust-lib/`](./rust-lib/README.md) | Embedded Rust (`lite` feature) | Rust 2024 toolchain | `serde` + `serde_json` (`#![no_std]` + `alloc`) | In-process policy engines, custom host `op` handlers, zero-subprocess latency (~161k steps/s) | Host must drive the `Session` coroutine loop and implement every `op` handler |
+| [`wasm-node/`](./wasm-node/README.md) | WebAssembly (`ffi` feature) | Node.js >= 20, `exert.wasm` | ~382 KB raw (~127 KB gz) | Sandboxed JS/TS backends, edge workers, polyglot hosts without native Rust FFI | JSON serialization across linear memory; single realm per WASM instance |
+| [`mcp-serve/`](./mcp-serve/README.md) | MCP 2025-11-25 + Admin HTTP/SSE | `exert` binary (`mcp`), optional `admin.min.html` | ~1.3 MB + ~239 KB UI | AI agent tool/resource gateways, RBAC-gated operations, live browser workbench & OTel tee | Loopback-only HTTP (`127.0.0.1`); not a multi-tenant public internet server |
+
+*(Looking for the isolated 1:1 `opentelemetry-proto v0.31` wire-parity test? It lives in [`tests/otel-parity/`](../tests/otel-parity/src/lib.rs) so `opentelemetry-proto` stays out of root `Cargo.lock`.)*

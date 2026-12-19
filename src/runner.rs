@@ -1,238 +1,370 @@
-//! Native subprocess executor driving [`crate::Session`] for `cmd` handlers.
+//! Subprocess runner with parallel Kahn wave execution (`-j`), ANSI stripping, cancellation, and OTel tracing.
 
 use crate::fsa::Session;
-use crate::model::{CallReq, Envelope, ExertError, Handler, StepOut};
+use crate::model::{BatchOut, CallReq, Envelope, ExertError, Handler};
+#[cfg(feature = "otel")]
+use crate::otel::{KeyValue, MetricKind, MetricValue, OtelHub, SpanKind, StatusCode, now_ns};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use std::time::{Duration, Instant};
 
 fn strip_ansi(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            match chars.peek().copied() {
-                Some('[') => {
-                    chars.next();
-                    for next in chars.by_ref() {
-                        if ('@'..='~').contains(&next) {
-                            break;
-                        }
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && i + 1 < bytes.len() {
+            match bytes[i + 1] {
+                b'[' => {
+                    i += 2;
+                    while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
+                        i += 1;
                     }
+                    if i < bytes.len() {
+                        i += 1;
+                    }
+                    continue;
                 }
-                Some('(' | ')') => {
-                    chars.next();
-                    chars.next();
+                b'(' => {
+                    i = (i + 3).min(bytes.len());
+                    continue;
                 }
                 _ => {}
             }
-        } else {
-            out.push(c);
         }
+        out.push(bytes[i]);
+        i += 1;
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
-fn split_clean_lines(raw: &[u8]) -> Vec<String> {
-    strip_ansi(&String::from_utf8_lossy(raw))
+fn split_lines(raw: &str) -> Vec<String> {
+    strip_ansi(raw)
         .lines()
-        .map(|l| l.trim_end_matches('\r').to_string())
+        .map(str::trim_end)
         .filter(|l| !l.is_empty())
+        .map(String::from)
         .collect()
 }
 
-/// Executes a single [`CallReq`] natively via `std::process::Command`.
-pub fn exec_call(call: &CallReq) -> Envelope {
-    exec_call_cancellable(call, &AtomicBool::new(false))
-}
+/// Executes a single [`CallReq`] subprocess with optional cooperative cancellation.
+pub fn exec_call_cancellable(req: &CallReq, cancel: Option<&AtomicBool>) -> Envelope {
+    let t0 = Instant::now();
+    let (argv, cwd, env) = match &req.handler {
+        Handler::Cmd { argv, cwd, env } => (argv, cwd, env),
+        Handler::Op { op, .. } => {
+            return Envelope::err(vec![ExertError::new(
+                "E_HOST_OP_REQUIRED",
+                Some(req.id.clone()),
+                format!(
+                    "node '{}' uses op '{op}', which must be handled by a host library/WASM runtime",
+                    req.id
+                ),
+            )]);
+        }
+    };
 
-/// Executes a single [`CallReq`] natively, terminating the child if `cancel` flips to `true`.
-pub fn exec_call_cancellable(call: &CallReq, cancel: &AtomicBool) -> Envelope {
-    if cancel.load(Ordering::Relaxed) {
+    if argv.is_empty() {
         return Envelope::err(vec![ExertError::new(
-            "E_CANCELLED",
-            Some(call.id.clone()),
-            "execution cancelled before spawn",
+            "E_EXEC_EMPTY",
+            Some(req.id.clone()),
+            "empty cmd argv",
         )]);
     }
-    let Handler::Cmd { argv, cwd } = &call.handler else {
+
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
         return Envelope::err(vec![ExertError::new(
-            "E_HOST_OP_REQUIRED",
-            Some(call.id.clone()),
-            "node uses host 'op' handler; run via Rust lib, FFI, or WASM host",
+            "E_CANCELLED",
+            Some(req.id.clone()),
+            format!("node '{}' cancelled before spawn", req.id),
         )]);
-    };
+    }
 
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..])
         .current_dir(cwd)
-        .env("NO_COLOR", "1")
+        .envs(env)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    if call.stdin.is_some() {
-        cmd.stdin(Stdio::piped());
-    } else {
-        cmd.stdin(Stdio::null());
-    }
+        .stderr(Stdio::piped())
+        .stdin(if req.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            return Envelope::err(vec![ExertError::new(
-                "E_EXEC_SPAWN",
-                Some(call.id.clone()),
-                format!("failed to spawn '{}': {e}", argv[0]),
-            )]);
+            return Envelope::err(vec![ExertError {
+                code: String::from("E_EXEC_SPAWN"),
+                id: Some(req.id.clone()),
+                msg: vec![format!("failed to spawn '{}': {e}", argv[0])],
+                detail: Some(json!({
+                    "argv": argv,
+                    "cwd": cwd,
+                    "elapsed_ms": t0.elapsed().as_millis() as u64,
+                })),
+            }]);
         }
     };
 
-    if let Some(payload) = &call.stdin
+    if let Some(payload) = &req.stdin
         && let Some(mut stdin) = child.stdin.take()
     {
-        let bytes = match payload {
-            Value::String(s) => s.as_bytes().to_vec(),
-            other => serde_json::to_vec(other).unwrap_or_default(),
+        let body = match payload {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
         };
-        let _ = stdin.write_all(&bytes);
+        let _ = stdin.write_all(body.as_bytes());
     }
 
-    let mut stdout_pipe = child.stdout.take();
-    let mut stderr_pipe = child.stderr.take();
-    let deadline = call
-        .timeout_ms
-        .map(|ms| Instant::now() + Duration::from_millis(ms));
-
-    let (wait_res, out_bytes, err_bytes) = std::thread::scope(|s| {
-        let out_t = s.spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut r) = stdout_pipe.take() {
-                let _ = r.read_to_end(&mut buf);
-            }
-            buf
-        });
-        let err_t = s.spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut r) = stderr_pipe.take() {
-                let _ = r.read_to_end(&mut buf);
-            }
-            buf
-        });
-
-        let wait_res = loop {
-            match child.try_wait() {
-                Ok(Some(st)) => break Ok(st),
-                Ok(None) => {
-                    if cancel.load(Ordering::Relaxed) {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break Err(ExertError::new(
-                            "E_CANCELLED",
-                            Some(call.id.clone()),
-                            "execution cancelled by client",
-                        ));
-                    }
-                    if deadline.is_some_and(|d| Instant::now() >= d) {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break Err(ExertError::new(
-                            "E_EXEC_TIMEOUT",
-                            Some(call.id.clone()),
-                            format!("timed out after {} ms", call.timeout_ms.unwrap_or(0)),
-                        ));
-                    }
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(e) => {
-                    break Err(ExertError::new(
-                        "E_EXEC_WAIT",
-                        Some(call.id.clone()),
-                        format!("wait failed: {e}"),
-                    ));
-                }
-            }
-        };
-
-        let out_bytes = out_t.join().unwrap_or_default();
-        let err_bytes = err_t.join().unwrap_or_default();
-        (wait_res, out_bytes, err_bytes)
+    let mut out_pipe = child.stdout.take();
+    let mut err_pipe = child.stderr.take();
+    let out_reader = thread::spawn(move || {
+        let mut s = String::new();
+        if let Some(mut p) = out_pipe.take() {
+            let _ = p.read_to_string(&mut s);
+        }
+        s
+    });
+    let err_reader = thread::spawn(move || {
+        let mut s = String::new();
+        if let Some(mut p) = err_pipe.take() {
+            let _ = p.read_to_string(&mut s);
+        }
+        s
     });
 
-    let exit = match wait_res {
-        Ok(st) => st,
-        Err(err) => return Envelope::err(vec![err]),
+    let deadline = req.timeout_ms.map(|ms| t0 + Duration::from_millis(ms));
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = out_reader.join();
+                    let _ = err_reader.join();
+                    return Envelope::err(vec![ExertError::new(
+                        "E_CANCELLED",
+                        Some(req.id.clone()),
+                        format!("node '{}' cancelled during execution", req.id),
+                    )]);
+                }
+                if let Some(dl) = deadline
+                    && Instant::now() >= dl
+                {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = out_reader.join();
+                    let _ = err_reader.join();
+                    return Envelope::err(vec![ExertError {
+                        code: String::from("E_EXEC_TIMEOUT"),
+                        id: Some(req.id.clone()),
+                        msg: vec![format!(
+                            "command '{}' exceeded {}ms",
+                            argv[0],
+                            req.timeout_ms.unwrap_or(0)
+                        )],
+                        detail: Some(json!({
+                            "argv": argv,
+                            "cwd": cwd,
+                            "timeout_ms": req.timeout_ms,
+                            "elapsed_ms": t0.elapsed().as_millis() as u64,
+                        })),
+                    }]);
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+            Err(e) => {
+                let _ = out_reader.join();
+                let _ = err_reader.join();
+                return Envelope::err(vec![ExertError::new(
+                    "E_EXEC_WAIT",
+                    Some(req.id.clone()),
+                    format!("wait failed: {e}"),
+                )]);
+            }
+        }
     };
 
-    let out_str = strip_ansi(&String::from_utf8_lossy(&out_bytes));
-    let trimmed = out_str.trim();
+    let stdout_raw = out_reader.join().unwrap_or_default();
+    let stderr_raw = err_reader.join().unwrap_or_default();
+    let stdout_trim = stdout_raw.trim();
 
-    if exit.success() {
-        if let Ok(env) = serde_json::from_str::<Envelope>(trimmed) {
+    if status.success() {
+        if stdout_trim.is_empty() {
+            return Envelope::ok(Value::Bool(true));
+        }
+        if let Ok(env) = serde_json::from_str::<Envelope>(stdout_trim) {
             return env;
         }
-        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+        if let Ok(val) = serde_json::from_str::<Value>(stdout_trim) {
             return Envelope::ok(val);
         }
-        let lines = split_clean_lines(&out_bytes);
-        return Envelope::ok(json!(lines));
+        return Envelope::ok(Value::Array(
+            split_lines(&stdout_raw)
+                .into_iter()
+                .map(Value::String)
+                .collect(),
+        ));
     }
 
-    if let Ok(env @ Envelope::Errors { .. }) = serde_json::from_str::<Envelope>(trimmed) {
-        return env;
+    if let Ok(Envelope::Errors { errors }) = serde_json::from_str::<Envelope>(stdout_trim) {
+        return Envelope::err(errors);
     }
 
-    let mut msg = split_clean_lines(&err_bytes);
-    msg.extend(split_clean_lines(&out_bytes));
-    if msg.is_empty() {
-        msg.push(format!(
-            "command '{}' exited with {:?}",
-            argv.join(" "),
-            exit.code()
+    let mut lines = split_lines(&stderr_raw);
+    lines.extend(split_lines(&stdout_raw));
+    if lines.is_empty() {
+        lines.push(format!(
+            "command '{}' exited with status {}",
+            argv[0],
+            status.code().unwrap_or(-1)
         ));
     }
     Envelope::err(vec![ExertError {
         code: String::from("E_GATE_FAILED"),
-        id: Some(call.id.clone()),
-        msg,
-        detail: Some(json!({ "exit_code": exit.code() })),
+        id: Some(req.id.clone()),
+        msg: lines,
+        detail: Some(json!({
+            "argv": argv,
+            "cwd": cwd,
+            "exit_code": status.code().unwrap_or(-1),
+            "elapsed_ms": t0.elapsed().as_millis() as u64,
+        })),
     }])
 }
 
-/// Drives a [`Session`] to completion using [`exec_call`].
-pub fn run_session(session: Session) -> Envelope {
-    run_session_with_hooks(session, &AtomicBool::new(false), |_, _| {})
+/// Executes a single [`CallReq`] subprocess.
+pub fn exec_call(req: &CallReq) -> Envelope {
+    exec_call_cancellable(req, None)
 }
 
-/// Drives a [`Session`] with cancellation checks and per-node progress callbacks.
-pub fn run_session_with_hooks<F>(
-    mut session: Session,
-    cancel: &AtomicBool,
-    mut on_step: F,
-) -> Envelope
-where
-    F: FnMut(usize, &str),
-{
-    let mut done_count = 0usize;
+/// Drives a Sans-I/O [`Session`] sequentially via local subprocesses.
+pub fn run_session(sess: Session) -> Envelope {
+    run_session_jobs(sess, 1, None)
+}
+
+/// Drives a Sans-I/O [`Session`] across parallel Kahn waves with up to `jobs` concurrent subprocesses.
+pub fn run_session_jobs(mut sess: Session, jobs: usize, cancel: Option<&AtomicBool>) -> Envelope {
+    let max_workers = jobs.max(1);
     loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Envelope::err(vec![ExertError::new(
-                "E_CANCELLED",
-                None,
-                "session cancelled by client",
-            )]);
-        }
-        match session.next_action() {
-            StepOut::Call { call } => {
-                let env = exec_call_cancellable(&call, cancel);
-                done_count += 1;
-                on_step(done_count, &call.id);
-                if let Err(err) = session.resume(&call.id, env) {
-                    return Envelope::err(vec![err]);
+        match sess.next_ready_batch() {
+            BatchOut::Calls { calls } => {
+                let outcomes = execute_wave(&calls, max_workers, cancel);
+                for (id, env, elapsed_ms) in outcomes {
+                    if let Err(e) = sess.resume_timed(&id, env, Some(elapsed_ms)) {
+                        return Envelope::err(vec![e]);
+                    }
                 }
             }
-            StepOut::Done { result } => return result,
+            BatchOut::Done { result } => return result,
         }
     }
+}
+
+/// Drives a Sans-I/O [`Session`] across parallel Kahn waves and records real `exec.node` spans & metrics into `otel`.
+#[cfg(feature = "otel")]
+pub fn run_session_traced(
+    mut sess: Session,
+    jobs: usize,
+    cancel: Option<&AtomicBool>,
+    otel: &OtelHub,
+) -> Envelope {
+    let max_workers = jobs.max(1);
+    loop {
+        match sess.next_ready_batch() {
+            BatchOut::Calls { calls } => {
+                let wave_start_ns = now_ns();
+                let outcomes = execute_wave(&calls, max_workers, cancel);
+                for (id, env, elapsed_ms) in outcomes {
+                    let end_ns = now_ns();
+                    let start_ns = end_ns
+                        .saturating_sub(elapsed_ms.saturating_mul(1_000_000))
+                        .max(wave_start_ns.min(end_ns));
+                    let ok = env.is_ok();
+                    let status_msg = match &env {
+                        Envelope::Data { .. } => String::new(),
+                        Envelope::Errors { errors } => errors
+                            .first()
+                            .map(|e| format!("{}: {}", e.code, e.msg.join("; ")))
+                            .unwrap_or_default(),
+                    };
+                    let attrs = vec![
+                        KeyValue::str("exert.node_id", id.clone()),
+                        KeyValue::bool("exert.ok", ok),
+                        KeyValue::int("exert.elapsed_ms", elapsed_ms as i64),
+                    ];
+                    otel.emit_span(
+                        format!("exec.node.{id}"),
+                        SpanKind::Internal,
+                        (start_ns, end_ns),
+                        (
+                            if ok {
+                                StatusCode::Ok
+                            } else {
+                                StatusCode::Error
+                            },
+                            &status_msg,
+                        ),
+                        attrs.clone(),
+                    );
+                    otel.emit_metric(
+                        "exert.node.duration_ms",
+                        "ms",
+                        MetricKind::Gauge,
+                        MetricValue::Double(elapsed_ms as f64),
+                        attrs,
+                    );
+                    if let Err(e) = sess.resume_timed(&id, env, Some(elapsed_ms)) {
+                        return Envelope::err(vec![e]);
+                    }
+                }
+            }
+            BatchOut::Done { result } => return result,
+        }
+    }
+}
+
+fn execute_wave(
+    calls: &[CallReq],
+    max_workers: usize,
+    cancel: Option<&AtomicBool>,
+) -> Vec<(String, Envelope, u64)> {
+    if max_workers <= 1 || calls.len() <= 1 {
+        return calls
+            .iter()
+            .map(|c| {
+                let t0 = Instant::now();
+                let env = exec_call_cancellable(c, cancel);
+                (c.id.clone(), env, t0.elapsed().as_millis() as u64)
+            })
+            .collect();
+    }
+
+    let mut out = Vec::with_capacity(calls.len());
+    for chunk in calls.chunks(max_workers) {
+        let mut results: Vec<(String, Envelope, u64)> = thread::scope(|scope| {
+            let handles: Vec<_> = chunk
+                .iter()
+                .map(|call| {
+                    scope.spawn(move || {
+                        let t0 = Instant::now();
+                        let env = exec_call_cancellable(call, cancel);
+                        (call.id.clone(), env, t0.elapsed().as_millis() as u64)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("wave worker thread panicked"))
+                .collect()
+        });
+        out.append(&mut results);
+    }
+    out
 }

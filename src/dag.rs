@@ -1,14 +1,14 @@
-//! Kahn topological sort, cycle detection, and `$id` / `$id.path` / `...$id` binding resolution.
+//! Kahn wave topological sort, cycle detection, and whole-token `$id` / `...$id` / `env` binding resolution.
 
 use crate::canon::{Canon, ExecNode};
-use crate::model::{CallReq, ExertError, Handler};
+use crate::model::{CallReq, ExertError, Handler, NodeStatus};
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use serde_json::Value;
 
-/// Extracts root `$id` references (excluding built-in `$root`) from an executable node.
+/// Extracts root `$id` data references (excluding built-in `$root`) from `cmd`, `args`, `stdin`, and `env`.
 pub fn extract_refs(node: &ExecNode) -> BTreeSet<String> {
     let mut refs = BTreeSet::new();
     if let Some(cmd) = &node.cmd {
@@ -28,7 +28,23 @@ pub fn extract_refs(node: &ExecNode) -> BTreeSet<String> {
     {
         refs.insert(root);
     }
+    for v in node.env.values() {
+        if let Some(root) = parse_ref_root(v) {
+            refs.insert(root);
+        }
+    }
     refs
+}
+
+/// Extracts all DAG prerequisite IDs (data `$id` references unioned with ordering-only `needs`).
+pub fn extract_deps(node: &ExecNode) -> BTreeSet<String> {
+    let mut deps = extract_refs(node);
+    for req in &node.needs {
+        if !req.trim().is_empty() {
+            deps.insert(req.clone());
+        }
+    }
+    deps
 }
 
 fn collect_value_refs(val: &Value, out: &mut BTreeSet<String>) {
@@ -62,50 +78,28 @@ fn parse_ref_root(tok: &str) -> Option<String> {
     }
 }
 
-/// Resolves the topological execution order (dependencies first) for `targets` using Kahn's algorithm.
-pub fn topo_order(canon: &Canon, targets: &[String]) -> Result<Vec<String>, Vec<ExertError>> {
+/// Statically validates all declared executable nodes for unknown `$id`/`needs` refs and DAG cycles.
+///
+/// Disabled nodes are permitted statically so toggles can be saved; enforcement happens at runtime.
+pub fn validate_dag(canon: &Canon) -> Result<(), Vec<ExertError>> {
     let mut errors = Vec::new();
-    let mut needed = BTreeSet::new();
-    let mut queue = VecDeque::new();
+    let mut in_deg: BTreeMap<String, usize> = BTreeMap::new();
+    let mut dependents: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
-    for t in targets {
-        if !canon.execs.contains_key(t) {
-            errors.push(ExertError::new(
-                "E_UNKNOWN_NODE",
-                Some(t.clone()),
-                format!("unknown tool or gate '{t}'"),
-            ));
-            continue;
-        }
-        if needed.insert(t.clone()) {
-            queue.push_back(t.clone());
-        }
+    for id in &canon.exec_order {
+        in_deg.insert(id.clone(), 0);
     }
 
-    while let Some(id) = queue.pop_front() {
-        let Some(node) = canon.execs.get(&id) else {
+    for id in &canon.exec_order {
+        let Some(node) = canon.execs.get(id) else {
             continue;
         };
-        if !node.enabled {
-            errors.push(ExertError::new(
-                "E_NODE_DISABLED",
-                Some(id.clone()),
-                format!("referenced node '{id}' is disabled"),
-            ));
-            continue;
-        }
-        for dep in extract_refs(node) {
-            if let Some(dep_exec) = canon.execs.get(&dep) {
-                if !dep_exec.enabled {
-                    errors.push(ExertError::new(
-                        "E_NODE_DISABLED",
-                        Some(dep.clone()),
-                        format!("dependency '{dep}' required by '{id}' is disabled"),
-                    ));
-                } else if needed.insert(dep.clone()) {
-                    queue.push_back(dep);
-                }
-            } else if !canon.facts.contains_key(&dep) {
+        let data_refs = extract_refs(node);
+        for dep in &data_refs {
+            if canon.execs.contains_key(dep) {
+                continue;
+            }
+            if !canon.facts.contains_key(dep) {
                 errors.push(ExertError::new(
                     "E_UNKNOWN_REF",
                     Some(id.clone()),
@@ -113,26 +107,28 @@ pub fn topo_order(canon: &Canon, targets: &[String]) -> Result<Vec<String>, Vec<
                 ));
             }
         }
-    }
-
-    if !errors.is_empty() {
-        return Err(errors);
-    }
-
-    // Kahn's topological sort over the subgraph `needed`.
-    let mut in_deg: BTreeMap<String, usize> = BTreeMap::new();
-    let mut dependents: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for id in &needed {
-        in_deg.insert(id.clone(), 0);
-    }
-    for id in &needed {
-        let node = &canon.execs[id];
-        for dep in extract_refs(node) {
-            if needed.contains(&dep) {
+        for req in &node.needs {
+            if !canon.execs.contains_key(req) {
+                errors.push(ExertError::new(
+                    "E_UNKNOWN_REF",
+                    Some(id.clone()),
+                    format!(
+                        "unresolved needs dependency '{req}' in '{id}' ({})",
+                        node.loc
+                    ),
+                ));
+            }
+        }
+        for dep in extract_deps(node) {
+            if canon.execs.contains_key(&dep) {
                 *in_deg.get_mut(id).expect("indexed") += 1;
                 dependents.entry(dep).or_default().push(id.clone());
             }
         }
+    }
+
+    if !errors.is_empty() {
+        return Err(errors);
     }
 
     let mut ready = VecDeque::new();
@@ -142,9 +138,9 @@ pub fn topo_order(canon: &Canon, targets: &[String]) -> Result<Vec<String>, Vec<
         }
     }
 
-    let mut order = Vec::with_capacity(needed.len());
+    let mut visited = 0usize;
     while let Some(curr) = ready.pop_front() {
-        order.push(curr.clone());
+        visited += 1;
         if let Some(nexts) = dependents.get(&curr) {
             for next in nexts {
                 let deg = in_deg.get_mut(next).expect("indexed");
@@ -156,7 +152,7 @@ pub fn topo_order(canon: &Canon, targets: &[String]) -> Result<Vec<String>, Vec<
         }
     }
 
-    if order.len() != needed.len() {
+    if visited != canon.exec_order.len() {
         let cycle_nodes: Vec<String> = in_deg
             .into_iter()
             .filter_map(|(k, d)| (d > 0).then_some(k))
@@ -168,7 +164,182 @@ pub fn topo_order(canon: &Canon, targets: &[String]) -> Result<Vec<String>, Vec<
         )]);
     }
 
-    Ok(order)
+    Ok(())
+}
+
+/// Resolves parallel-safe Kahn topological waves (dependencies first) for `targets`.
+///
+/// Nodes with `DisabledReject` fail closed with `E_NODE_DISABLED`. Nodes with `DisabledPass`
+/// remain in the plan as waived leaves without pulling in their own upstream dependencies.
+pub fn topo_waves(canon: &Canon, targets: &[String]) -> Result<Vec<Vec<String>>, Vec<ExertError>> {
+    let mut errors = Vec::new();
+    let mut needed = BTreeSet::new();
+    let mut queue = VecDeque::new();
+
+    for t in targets {
+        match canon.node_status(t) {
+            NodeStatus::Undefined => {
+                errors.push(ExertError::new(
+                    "E_UNKNOWN_NODE",
+                    Some(t.clone()),
+                    format!("unknown tool or gate '{t}'"),
+                ));
+            }
+            NodeStatus::DisabledReject => {
+                errors.push(ExertError::new(
+                    "E_NODE_DISABLED",
+                    Some(t.clone()),
+                    format!("referenced node '{t}' is disabled"),
+                ));
+            }
+            NodeStatus::Enabled | NodeStatus::DisabledPass => {
+                if needed.insert(t.clone()) {
+                    queue.push_back(t.clone());
+                }
+            }
+        }
+    }
+
+    while let Some(id) = queue.pop_front() {
+        let Some(node) = canon.execs.get(&id) else {
+            continue;
+        };
+        if node.status() == NodeStatus::DisabledPass {
+            continue;
+        }
+        let data_refs = extract_refs(node);
+        for dep in &data_refs {
+            match canon.node_status(dep) {
+                NodeStatus::Enabled | NodeStatus::DisabledPass => {
+                    if needed.insert(dep.clone()) {
+                        queue.push_back(dep.clone());
+                    }
+                }
+                NodeStatus::DisabledReject => {
+                    errors.push(ExertError::new(
+                        "E_NODE_DISABLED",
+                        Some(dep.clone()),
+                        format!("dependency '{dep}' required by '{id}' is disabled"),
+                    ));
+                }
+                NodeStatus::Undefined => {
+                    if !canon.facts.contains_key(dep) {
+                        errors.push(ExertError::new(
+                            "E_UNKNOWN_REF",
+                            Some(id.clone()),
+                            format!("unresolved reference '${dep}' in '{id}' ({})", node.loc),
+                        ));
+                    }
+                }
+            }
+        }
+        for req in &node.needs {
+            match canon.node_status(req) {
+                NodeStatus::Enabled | NodeStatus::DisabledPass => {
+                    if needed.insert(req.clone()) {
+                        queue.push_back(req.clone());
+                    }
+                }
+                NodeStatus::DisabledReject => {
+                    errors.push(ExertError::new(
+                        "E_NODE_DISABLED",
+                        Some(req.clone()),
+                        format!("dependency '{req}' required by '{id}' is disabled"),
+                    ));
+                }
+                NodeStatus::Undefined => {
+                    errors.push(ExertError::new(
+                        "E_UNKNOWN_REF",
+                        Some(id.clone()),
+                        format!(
+                            "unresolved needs dependency '{req}' in '{id}' ({})",
+                            node.loc
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    if needed.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let order_pos: BTreeMap<&str, usize> = canon
+        .exec_order
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i))
+        .collect();
+
+    let mut in_deg: BTreeMap<String, usize> = BTreeMap::new();
+    let mut dependents: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for id in &needed {
+        in_deg.insert(id.clone(), 0);
+    }
+    for id in &needed {
+        let node = &canon.execs[id];
+        if node.status() == NodeStatus::DisabledPass {
+            continue;
+        }
+        for dep in extract_deps(node) {
+            if needed.contains(&dep) {
+                *in_deg.get_mut(id).expect("indexed") += 1;
+                dependents.entry(dep).or_default().push(id.clone());
+            }
+        }
+    }
+
+    let mut current_wave: Vec<String> = canon
+        .exec_order
+        .iter()
+        .filter(|id| in_deg.get(*id) == Some(&0))
+        .cloned()
+        .collect();
+
+    let mut waves = Vec::new();
+    let mut placed = 0usize;
+
+    while !current_wave.is_empty() {
+        placed += current_wave.len();
+        let mut next_wave = Vec::new();
+        for curr in &current_wave {
+            if let Some(nexts) = dependents.get(curr) {
+                for next in nexts {
+                    let deg = in_deg.get_mut(next).expect("indexed");
+                    *deg -= 1;
+                    if *deg == 0 {
+                        next_wave.push(next.clone());
+                    }
+                }
+            }
+        }
+        next_wave.sort_by_key(|id| order_pos.get(id.as_str()).copied().unwrap_or(usize::MAX));
+        waves.push(current_wave);
+        current_wave = next_wave;
+    }
+
+    if placed != needed.len() {
+        let cycle_nodes: Vec<String> = in_deg
+            .into_iter()
+            .filter_map(|(k, d)| (d > 0).then_some(k))
+            .collect();
+        return Err(alloc::vec![ExertError::new(
+            "E_DAG_CYCLE",
+            cycle_nodes.first().cloned(),
+            format!("cyclic dependency involving: {}", cycle_nodes.join(", ")),
+        )]);
+    }
+
+    Ok(waves)
+}
+
+/// Resolves the flattened topological execution order (dependencies first) for `targets`.
+pub fn topo_order(canon: &Canon, targets: &[String]) -> Result<Vec<String>, Vec<ExertError>> {
+    topo_waves(canon, targets).map(|waves| waves.into_iter().flatten().collect())
 }
 
 fn lookup_binding<'a>(
@@ -188,7 +359,7 @@ fn lookup_binding<'a>(
     } else if let Some(v) = facts.get(root_id) {
         v
     } else if let Some(f) = canon.facts.get(root_id)
-        && f.enabled
+        && f.is_enabled()
         && let Some(def) = &f.default
     {
         def
@@ -275,7 +446,7 @@ fn resolve_json_template(
     }
 }
 
-/// Resolves all `$id` and `...$id` bindings on `node`, failing closed with `E_FACT_MISSING`.
+/// Resolves all whole-token `$id`, `...$id`, `stdin`, and `env` bindings on `node`, failing closed with `E_FACT_MISSING`.
 pub fn build_call(
     node: &ExecNode,
     canon: &Canon,
@@ -309,9 +480,25 @@ pub fn build_call(
                 argv.push(tok.clone());
             }
         }
+        let mut env = BTreeMap::new();
+        for (k, raw_v) in &node.env {
+            if let Some(path) = raw_v.strip_prefix('$') {
+                match lookup_binding(path, &node.root, canon, facts, memo) {
+                    Ok(v) => {
+                        env.insert(k.clone(), value_to_arg_string(&v));
+                    }
+                    Err(m) => {
+                        missing.insert(m);
+                    }
+                }
+            } else {
+                env.insert(k.clone(), raw_v.clone());
+            }
+        }
         Handler::Cmd {
             argv,
             cwd: node.root.clone(),
+            env,
         }
     } else {
         let op = node.op.clone().unwrap_or_default();

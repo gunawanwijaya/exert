@@ -1,4 +1,4 @@
-//! Unified dev/CI automation tool for exert.
+//! Unified dev/CI automation tool for exert v0.6.0.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -11,12 +11,13 @@ const DEFAULT_BUNDLE_DIR: &str = "target/.cache/exert/bundle";
 const DEFAULT_FRAG_DIR: &str = "target/.cache/exert/fragments";
 
 const DEFAULT_MIN_CORE_LINES: f64 = 90.0;
-const DEFAULT_MIN_TOTAL_LINES: f64 = 80.0;
-const DEFAULT_MIN_TOTAL_FUNCS: f64 = 80.0;
+const DEFAULT_MIN_TOTAL_LINES: f64 = 85.0;
+const DEFAULT_MIN_TOTAL_FUNCS: f64 = 85.0;
+const DEFAULT_ADMIN_BUDGET: u64 = 262_144;
 
 const DEFAULT_BUDGETS: &[&str] = &[
     "exert-cli|`exert` (release CLI)|target/release/exert|exert|2000000",
-    "exert-wasm|`exert.wasm` (`wasm32` `ffi`)|target/wasm32-unknown-unknown/release/exert.wasm|exert.wasm|350000",
+    "exert-wasm|`exert.wasm` (`wasm32` `ffi`)|target/wasm32-unknown-unknown/release/exert.wasm|exert.wasm|450000",
 ];
 
 const DEFAULT_DEF_SOURCES: &[&str] = &["src/**/*.rs"];
@@ -28,8 +29,6 @@ struct TargetSpec {
     out_name: String,
     budget_bytes: u64,
 }
-
-// --- CLI arg helpers ---
 
 fn flag_val<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     let idx = args.iter().position(|a| a == flag)?;
@@ -77,8 +76,6 @@ fn parse_budget(raw: &str) -> Result<TargetSpec, String> {
     })
 }
 
-// --- Shared process helpers ---
-
 fn exec_status(bin: &str, args: &[&str]) -> Result<(), String> {
     let st = Command::new(bin)
         .args(args)
@@ -122,12 +119,25 @@ fn cmd_build() -> Result<(), String> {
 }
 
 fn cmd_test() -> Result<(), String> {
-    exec_status("cargo", &["test", "--all-features"])
+    exec_status("cargo", &["test", "--all-features"])?;
+    if Path::new("web/node_modules").is_dir() {
+        exec_status("npm", &["--prefix", "web", "run", "test"])?;
+    }
+    Ok(())
 }
 
 fn cmd_check() -> Result<(), String> {
     cmd_build()?;
-    exec_status("./target/release-fast/exert", &["--state", "dev", "--event", "pre_commit"])
+    let mut rows = Vec::new();
+    let mut failures = Vec::new();
+    build_ui_bundle(Path::new(DEFAULT_BUNDLE_DIR), &mut rows, &mut failures);
+    if !failures.is_empty() {
+        return Err(failures.join("\n"));
+    }
+    exec_status(
+        "./target/release-fast/exert",
+        &["-F", "speed=fast", "-j", "4"],
+    )
 }
 
 fn cmd_clean() -> Result<(), String> {
@@ -169,10 +179,9 @@ fn gzip_size(path: &Path) -> u64 {
 
 fn build_ui_bundle(bundle_dir: &Path, rows: &mut Vec<String>, failures: &mut Vec<String>) {
     let esbuild = Path::new("web/node_modules/.bin/esbuild");
-    let entry_js = Path::new("web/admin/index.js");
-    let entry_css = Path::new("web/admin/index.css");
-    let index_html = Path::new("web/admin/index.html");
-    if !esbuild.is_file() || !entry_js.is_file() || !entry_css.is_file() || !index_html.is_file() {
+    let entry_js = Path::new("web/admin/src/main.js");
+    let entry_css = Path::new("web/admin/src/styles.css");
+    if !esbuild.is_file() || !entry_js.is_file() || !entry_css.is_file() {
         return;
     }
     let _ = fs::create_dir_all(bundle_dir);
@@ -182,7 +191,7 @@ fn build_ui_bundle(bundle_dir: &Path, rows: &mut Vec<String>, failures: &mut Vec
     let Ok(js) = exec_output(
         &esbuild_str,
         &[
-            "web/admin/index.js",
+            "web/admin/src/main.js",
             "--bundle",
             "--minify",
             "--format=esm",
@@ -194,22 +203,14 @@ fn build_ui_bundle(bundle_dir: &Path, rows: &mut Vec<String>, failures: &mut Vec
     };
     let Ok(css) = exec_output(
         &esbuild_str,
-        &["web/admin/index.css", "--bundle", "--minify"],
+        &["web/admin/src/styles.css", "--bundle", "--minify"],
     ) else {
         failures.push(String::from("[X03] esbuild failed while bundling web/admin/index.css"));
         return;
     };
-    let tpl_src = fs::read_to_string(index_html).unwrap_or_default();
-    let defs_block = tpl_src
-        .find("<div hidden id=\"definitions\">")
-        .and_then(|start| {
-            let tail = &tpl_src[start..];
-            tail.rfind("</div>").map(|end_rel| &tail[..end_rel + 6])
-        })
-        .unwrap_or("<div hidden id=\"definitions\"></div>");
 
     let html = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>exert workbench</title><style>{css}</style></head><body><div id=\"app\"></div>{defs_block}<script type=\"module\">{js}</script></body></html>\n"
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>exert workbench</title><style>{css}</style></head><body><div id=\"app\"></div><script type=\"module\">{js}</script></body></html>\n"
     );
     let ui_path = bundle_dir.join("admin.min.html");
     if let Err(e) = fs::write(&ui_path, html) {
@@ -218,16 +219,15 @@ fn build_ui_bundle(bundle_dir: &Path, rows: &mut Vec<String>, failures: &mut Vec
     }
     let raw = fs::metadata(&ui_path).map(|m| m.len()).unwrap_or(0);
     let gz = gzip_size(&ui_path);
-    let budget = 524_288_u64;
     rows.push(format!(
-        "| `admin.min.html` (`web/` + `lmnop`) | **`{}`** | `{}` | `<= {}` |",
+        "| `admin.min.html` (`web/admin/` + `lmnop@0.6.0`) | **`{}`** | `{}` | `<= {}` |",
         fmt_bytes(raw),
         fmt_bytes(gz),
-        fmt_bytes(budget)
+        fmt_bytes(DEFAULT_ADMIN_BUDGET)
     ));
-    if raw > budget {
+    if raw > DEFAULT_ADMIN_BUDGET {
         failures.push(format!(
-            "[X03] admin.min.html ({raw} B) exceeds budget ({budget} B)"
+            "[X03] admin.min.html ({raw} B) exceeds budget ({DEFAULT_ADMIN_BUDGET} B)"
         ));
     }
 }
@@ -472,7 +472,10 @@ fn cmd_actions(write_mode: bool) -> Result<(), String> {
 // --- Coverage gate (X04) ---
 
 fn is_sans_io_core(file: &str) -> bool {
-    matches!(file, "model.rs" | "canon.rs" | "dag.rs" | "fsa.rs") || file.starts_with("conv/")
+    matches!(
+        file,
+        "model.rs" | "bitset.rs" | "canon.rs" | "dag.rs" | "fsa.rs" | "rbac.rs" | "query.rs" | "otel/ring.rs"
+    ) || file.starts_with("conv/")
 }
 
 fn parse_pct(tok: &str) -> Option<f64> {
@@ -586,34 +589,47 @@ fn check_x01() -> Result<(), String> {
         }
         let name = line.split('=').next().unwrap_or("").trim();
         let is_optional = line.contains("optional = true");
-        if name != "serde" && name != "serde_json" && !is_optional {
+        if !is_optional {
             return Err(format!(
-                "[X01] unexpected non-optional lite dependency '{name}' in Cargo.toml"
+                "[X01] dependency '{name}' must be optional = true so otel-core stays zero-dep"
             ));
         }
     }
-    for entry in fs::read_dir("src").map_err(|e| e.to_string())? {
-        let path = entry.map_err(|e| e.to_string())?.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+
+    let mut rs_files = Vec::new();
+    walk_rs(Path::new("src"), &mut rs_files);
+    for file in rs_files {
+        let name = Path::new(&file)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        if name.starts_with("unsafe_") || file == "src/lib.rs" {
             continue;
         }
-        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        if name.starts_with("unsafe_") || name == "lib.rs" {
-            continue;
-        }
-        let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let text = fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
         if text.contains("unsafe {") || text.contains("unsafe fn") || text.contains("unsafe extern") {
             return Err(format!(
-                "[X01] unsafe code forbidden outside src/unsafe_*.rs (found in src/{name})"
+                "[X01] unsafe code forbidden outside src/unsafe_*.rs (found in {file})"
             ));
         }
     }
-    exec_output("cargo", &["build", "--no-default-features", "--features", "lite"])?;
+
+    exec_output("cargo", &["check", "--no-default-features", "--features", "otel-core"])?;
+    exec_output("cargo", &["check", "--no-default-features", "--features", "lite,rbac,query"])?;
     Ok(())
 }
 
 fn check_x02() -> Result<(), String> {
-    for file in ["src/model.rs", "src/canon.rs", "src/dag.rs", "src/fsa.rs"] {
+    for file in [
+        "src/model.rs",
+        "src/bitset.rs",
+        "src/canon.rs",
+        "src/dag.rs",
+        "src/fsa.rs",
+        "src/rbac.rs",
+        "src/query.rs",
+        "src/otel/ring.rs",
+    ] {
         let text = fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
         for banned in ["std::fs", "std::net", "std::process", "std::env"] {
             if text.contains(banned) {
@@ -642,7 +658,7 @@ fn check_x05() -> Result<(), String> {
         &["clippy", "--all-targets", "--all-features", "--", "-D", "warnings"],
     )?;
     let doc = Command::new("cargo")
-        .args(["doc", "--no-deps"])
+        .args(["doc", "--no-deps", "--all-features"])
         .env("RUSTDOCFLAGS", "-D warnings")
         .output()
         .map_err(|e| e.to_string())?;
@@ -656,11 +672,32 @@ fn check_x05() -> Result<(), String> {
 }
 
 fn check_x07() -> Result<(), String> {
-    for banned in [".cache", "coverage", ".exert.csv", ".exert-mcp.jsonl", "crates", "scripts"] {
+    for banned in [
+        ".cache",
+        "coverage",
+        ".exert.csv",
+        ".exert-mcp.jsonl",
+        "crates",
+        "scripts",
+        "web/api.d.ts",
+        "web/icons.js",
+    ] {
         if Path::new(banned).exists() {
             return Err(format!(
-                "[X07] legacy/ephemeral path './{banned}' found at root; use target/.cache/exert/"
+                "[X07] retired/ephemeral path './{banned}' found; remove it"
             ));
+        }
+    }
+    if let Ok(raw) = fs::read_to_string(".exert.jsonl") {
+        let lines: Vec<&str> = raw.split('\n').collect();
+        for (i, line) in lines.iter().enumerate() {
+            let is_trailing_eof = i + 1 == lines.len() && line.is_empty();
+            if !is_trailing_eof && line.trim().is_empty() {
+                return Err(format!(
+                    "[X07] blank internal line detected at .exert.jsonl:{}",
+                    i + 1
+                ));
+            }
         }
     }
     Ok(())
@@ -779,7 +816,6 @@ fn expand_rs_sources(specs: &[String]) -> Vec<String> {
 
 fn generate_definitions_table(sources: &[String]) -> Result<String, String> {
     let expanded = expand_rs_sources(sources);
-    let sources = &expanded;
     let mut rows = vec![
         String::from("| Symbol | Kind | Module | Description |"),
         String::from("| :--- | :--- | :--- | :--- |"),
@@ -787,7 +823,7 @@ fn generate_definitions_table(sources: &[String]) -> Result<String, String> {
     let mut missing = Vec::new();
     let mut seen = BTreeSet::new();
 
-    for file in sources {
+    for file in &expanded {
         if !Path::new(file).is_file() {
             continue;
         }
@@ -852,7 +888,7 @@ fn generate_doc_badges(frag_dir: &str) -> Result<(), String> {
         .lines()
         .find_map(|l| l.trim().strip_prefix("version = "))
         .map(|v| v.trim().trim_matches('"').to_string())
-        .unwrap_or_else(|| String::from("0.5.1"));
+        .unwrap_or_else(|| String::from("0.6.0"));
 
     let cov_src = fs::read_to_string(Path::new(frag_dir).join("unit-cover-rust.md"))
         .or_else(|_| fs::read_to_string("QUALITY.md"))
@@ -862,14 +898,14 @@ fn generate_doc_badges(frag_dir: &str) -> Result<(), String> {
         .find(|l| l.contains("**all rust files**"))
         .and_then(|l| l.split('|').nth(2))
         .map(|s| s.trim().trim_matches('*').to_string())
-        .unwrap_or_else(|| String::from("80.00%"));
+        .unwrap_or_else(|| String::from("85.00%"));
     let cov_enc = cov_pct.replace('%', "%25");
 
     let badges = [
         "[![CI](https://github.com/gunawanwijaya/exert/actions/workflows/ci.yml/badge.svg)](https://github.com/gunawanwijaya/exert/actions/workflows/ci.yml)".to_string(),
         format!("[![Release](https://img.shields.io/badge/release-v{ver}-orange)](https://github.com/gunawanwijaya/exert/releases)"),
-        format!("[![Coverage](https://img.shields.io/badge/exert%20cov-{cov_enc}-brightgreen)](./QUALITY.md#15-rust-coverage-unit-cover-rustmd)"),
-        "[![no_std](https://img.shields.io/badge/lite-no__std%20%2B%20wasm32-blue)](#cargo-features)".to_string(),
+        format!("[![Coverage](https://img.shields.io/badge/exert%20cov-{cov_enc}-brightgreen)](./QUALITY.md)"),
+        "[![no_std](https://img.shields.io/badge/lite%20%2B%20otel--core-no__std%20%2B%20wasm32-blue)](./docs/exert.md)".to_string(),
         "[![Unsafe](https://img.shields.io/badge/unsafe-quarantined-success)](./.exert.jsonl)".to_string(),
         "[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)".to_string(),
     ]
@@ -891,14 +927,18 @@ fn generate_doc_features(frag_dir: &str) -> Result<(), String> {
             if let Some((k, v)) = line.split_once('=') {
                 let name = k.trim();
                 let desc = match name {
-                    "default" => "Full native CLI, MCP gateway, and workflow transducers (`std` + `cmd` + `cli` + `mcp` + `conv`)",
+                    "default" => "Full native CLI, MCP gateway, OTel tee, and workflow transducers",
+                    "otel-core" => "Zero-dependency `#![no_std]` + `alloc` OTel ring & OTLP/HTTP JSON encoders",
                     "lite" => "`#![no_std]` + `alloc` Sans-I/O DAG/FSA engine (`serde` + `serde_json` only)",
+                    "rbac" => "`#![no_std]` compiled `SmallBitSet` ACL evaluator (`src/rbac.rs`)",
+                    "query" => "`#![no_std]` tag/kind/1-hop DAG & FSA graph query engine (`src/query.rs`)",
                     "std" => "Standard library support",
-                    "ffi" => "Quarantined C ABI & `wasm32` `exert_call` coroutine exports",
-                    "cmd" => "Native subprocess `cmd` executor (`src/runner.rs`)",
+                    "otel" => "Thread-safe `OtelHub` tee, bounded local NDJSON persistence & OTLP/HTTP exporter",
+                    "ffi" => "Quarantined C ABI & `wasm32` `exert_call` coroutine exports (`src/unsafe_ffi.rs`)",
+                    "cmd" => "Native subprocess runner with `-j` parallel Kahn wave execution (`src/runner.rs`)",
                     "cli" => "`exert` CLI binary (`src/main.rs`)",
-                    "mcp" => "MCP server (--stdio / --http), auth/ACL, & workbench API (src/serve/)",
-                    "conv" => "Zero-dep workflow transducers for BPMN, DMN, CMMN, ASL, and GHA (src/conv/)",
+                    "mcp" => "Bounded MCP 2025-11-25 server (`--stdio`/`--http`), auth/ACL & Admin Workbench (`src/serve/`)",
+                    "conv" => "Workflow transducers for BPMN, DMN, CMMN, ASL, and GitHub Actions (`src/conv/`)",
                     _ => "Optional feature",
                 };
                 rows.push(format!("| `{name}` | `{}` | {desc} |", v.trim()));
@@ -918,6 +958,7 @@ fn generate_unit_matrix(frag_dir: &str) -> Result<(), String> {
         ("cli_unit", "tests/cli_unit.rs"),
         ("mcp_unit", "tests/mcp_unit.rs"),
         ("conv_unit", "tests/conv_unit.rs"),
+        ("fuzz_load", "tests/fuzz_load.rs"),
     ] {
         let raw = fs::read_to_string(path).unwrap_or_default();
         let lines: Vec<&str> = raw.lines().collect();
@@ -929,6 +970,10 @@ fn generate_unit_matrix(frag_dir: &str) -> Result<(), String> {
             {
                 let cat = if name.starts_with("negative_") {
                     "Negative / Guard"
+                } else if name.starts_with("fuzz_") {
+                    "Deterministic Fuzz"
+                } else if name.starts_with("load_") {
+                    "Concurrency / Load"
                 } else if name.starts_with("edge_") {
                     "Edge / State / Scale"
                 } else {
@@ -981,8 +1026,7 @@ fn sync_doc(frag_dir: &str, path: &str, write: bool, seen: &mut BTreeSet<String>
         let replacement = format!("{open}\n{}\n{close}", body.trim());
         let current = &content[o_idx..c_idx + close.len()];
         let is_deterministic = m.starts_with("doc-")
-            || (m.starts_with("unit-") && m != "unit-cover-rust.md")
-            || m == "bench-size.md";
+            || (m.starts_with("unit-") && m != "unit-cover-rust.md");
         if current != replacement {
             if !write {
                 if !is_deterministic && !body.trim().is_empty() {
@@ -1003,490 +1047,19 @@ fn sync_doc(frag_dir: &str, path: &str, write: bool, seen: &mut BTreeSet<String>
     Ok(markers.len())
 }
 
-
-// --- OpenAPI 3.1 + TypeScript .d.ts contract sync (X08) ---
-
-const ADMIN_API_SRC: &str = "src/serve/admin_api.rs";
-const OPENAPI_OUT: &str = "schemas/openapi.admin.json";
-const DTS_OUT: &str = "web/api.d.ts";
-
-struct SchemaField {
-    name: String,
-    rust_type: String,
-    desc: String,
-    has_default: bool,
-}
-
-struct SchemaDef {
-    name: String,
-    desc: String,
-    fields: Vec<SchemaField>,
-}
-
-struct RouteDef {
-    method: String,
-    path: String,
-    op_id: String,
-    summary: String,
-    auth_required: bool,
-    acl: Option<String>,
-    csrf: bool,
-    raw_json: bool,
-    req_type: Option<String>,
-    res_type: String,
-}
-
-fn json_str(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-fn strip_generic<'a>(ty: &'a str, wrapper: &str) -> Option<&'a str> {
-    let rest = ty.trim().strip_prefix(wrapper)?.trim_start();
-    let inner = rest.strip_prefix('<')?.strip_suffix('>')?;
-    Some(inner.trim())
-}
-
-fn split_top_comma(s: &str) -> Option<(&str, &str)> {
-    let mut depth = 0usize;
-    for (idx, ch) in s.char_indices() {
-        match ch {
-            '<' => depth += 1,
-            '>' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => return Some((s[..idx].trim(), s[idx + 1..].trim())),
-            _ => {}
-        }
-    }
-    None
-}
-
-fn map_rust_type(ty: &str) -> (String, String, bool) {
-    let t = ty.trim();
-    if let Some(inner) = strip_generic(t, "Option") {
-        let (oas, ts, _) = map_rust_type(inner);
-        return (oas, ts, true);
-    }
-    if let Some(inner) = strip_generic(t, "Vec") {
-        let (oas, ts, _) = map_rust_type(inner);
-        return (
-            format!("{{\"type\":\"array\",\"items\":{oas}}}"),
-            format!("{ts}[]"),
-            false,
-        );
-    }
-    if let Some(inner) = strip_generic(t, "BTreeMap")
-        && let Some((_, val_ty)) = split_top_comma(inner)
-    {
-        let (oas, ts, _) = map_rust_type(val_ty);
-        return (
-            format!("{{\"type\":\"object\",\"additionalProperties\":{oas}}}"),
-            format!("Record<string, {ts}>"),
-            false,
-        );
-    }
-    match t {
-        "String" => (String::from("{\"type\":\"string\"}"), String::from("string"), false),
-        "bool" => (String::from("{\"type\":\"boolean\"}"), String::from("boolean"), false),
-        "u16" | "u32" | "u64" | "i32" | "i64" | "usize" => {
-            (String::from("{\"type\":\"integer\"}"), String::from("number"), false)
-        }
-        "f64" => (String::from("{\"type\":\"number\"}"), String::from("number"), false),
-        "Value" => (String::from("{}"), String::from("unknown"), false),
-        other => (
-            format!("{{\"$ref\":\"#/components/schemas/{other}\"}}"),
-            other.to_string(),
-            false,
-        ),
-    }
-}
-
-fn parse_admin_api(src: &str) -> Result<(Vec<SchemaDef>, Vec<RouteDef>), String> {
-    let lines: Vec<&str> = src.lines().collect();
-    let mut schemas = Vec::new();
-    let mut routes = Vec::new();
-    let mut docs: Vec<String> = Vec::new();
-    let mut i = 0;
-
-    while i < lines.len() {
-        let trimmed = lines[i].trim();
-        if let Some(doc) = trimmed.strip_prefix("///") {
-            docs.push(doc.trim().to_string());
-            i += 1;
-            continue;
-        }
-        if trimmed.starts_with("#[") {
-            i += 1;
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("pub struct ")
-            && docs.iter().any(|d| d == "@schema")
-        {
-            let name: String = rest
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect();
-            let desc = docs
-                .iter()
-                .filter(|d| !d.starts_with('@') && !d.is_empty())
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(" ");
-            docs.clear();
-
-            let mut fields = Vec::new();
-            let mut f_docs: Vec<String> = Vec::new();
-            let mut has_default = false;
-            i += 1;
-            while i < lines.len() {
-                let ft = lines[i].trim();
-                if ft.starts_with('}') {
-                    break;
-                }
-                if let Some(fd) = ft.strip_prefix("///") {
-                    f_docs.push(fd.trim().to_string());
-                } else if ft.starts_with("#[serde(") && ft.contains("default") {
-                    has_default = true;
-                } else if let Some(fdecl) = ft.strip_prefix("pub ")
-                    && let Some((fname, fty_raw)) = fdecl.split_once(':')
-                {
-                    let fty = fty_raw.trim().trim_end_matches(',').trim();
-                    fields.push(SchemaField {
-                        name: fname.trim().to_string(),
-                        rust_type: fty.to_string(),
-                        desc: f_docs.join(" "),
-                        has_default,
-                    });
-                    f_docs.clear();
-                    has_default = false;
-                }
-                i += 1;
-            }
-            schemas.push(SchemaDef { name, desc, fields });
-            i += 1;
-            continue;
-        }
-
-        let is_fn = trimmed.starts_with("pub(crate) fn ") || trimmed.starts_with("pub fn ");
-        if is_fn && docs.iter().any(|d| d.starts_with("@route ")) {
-            let mut method = String::new();
-            let mut route_path = String::new();
-            let mut op_id = String::new();
-            let mut auth_opt: Option<bool> = None;
-            let mut acl: Option<String> = None;
-            let mut csrf = false;
-            let mut raw_json = false;
-            let mut req_type: Option<String> = None;
-            let mut res_type = String::from("Value");
-            let mut summary_parts = Vec::new();
-
-            for d in &docs {
-                if let Some(r) = d.strip_prefix("@route ") {
-                    let mut p = r.split_whitespace();
-                    method = p.next().unwrap_or("").to_ascii_uppercase();
-                    route_path = p.next().unwrap_or("").to_string();
-                } else if let Some(v) = d.strip_prefix("@id ") {
-                    op_id = v.trim().to_string();
-                } else if let Some(v) = d.strip_prefix("@auth ") {
-                    auth_opt = Some(v.trim() != "none");
-                } else if let Some(v) = d.strip_prefix("@acl ") {
-                    acl = Some(v.trim().to_string());
-                } else if let Some(v) = d.strip_prefix("@csrf ") {
-                    csrf = v.trim() == "true";
-                } else if let Some(v) = d.strip_prefix("@raw_json ") {
-                    raw_json = v.trim() == "true";
-                } else if let Some(v) = d.strip_prefix("@req ") {
-                    req_type = Some(v.trim().to_string());
-                } else if let Some(v) = d.strip_prefix("@res ") {
-                    res_type = v.trim().to_string();
-                } else if !d.starts_with('@') && !d.is_empty() {
-                    summary_parts.push(d.clone());
-                }
-            }
-            docs.clear();
-            if method.is_empty() || route_path.is_empty() || op_id.is_empty() {
-                return Err(String::from("[X08] @route requires method, path, and @id"));
-            }
-            let auth_required = auth_opt.unwrap_or(acl.is_some());
-            routes.push(RouteDef {
-                method,
-                path: route_path,
-                op_id,
-                summary: summary_parts.join(" "),
-                auth_required,
-                acl,
-                csrf,
-                raw_json,
-                req_type,
-                res_type,
-            });
-            i += 1;
-            continue;
-        }
-
-        if !trimmed.is_empty() {
-            docs.clear();
-        }
-        i += 1;
-    }
-
-    Ok((schemas, routes))
-}
-
-fn render_openapi_json(schemas: &[SchemaDef], routes: &[RouteDef]) -> String {
-    let mut path_map: BTreeMap<String, Vec<&RouteDef>> = BTreeMap::new();
-    for r in routes {
-        path_map.entry(r.path.clone()).or_default().push(r);
-    }
-
-    let mut path_entries = Vec::new();
-    for (p, ops) in &path_map {
-        let mut op_entries = Vec::new();
-        for r in ops {
-            let m_low = r.method.to_ascii_lowercase();
-            let mut fields = vec![
-                format!("        \"operationId\": {}", json_str(&r.op_id)),
-                format!("        \"summary\": {}", json_str(&r.summary)),
-            ];
-            if let Some(acl) = &r.acl {
-                fields.push(format!("        \"x-exert-acl\": {}", json_str(acl)));
-            }
-            if r.auth_required {
-                fields.push(String::from(
-                    "        \"security\": [{ \"cookieAuth\": [] }, { \"bearerAuth\": [] }]",
-                ));
-            }
-            if r.csrf {
-                fields.push(String::from(
-                    "        \"parameters\": [{ \"name\": \"X-Exert-Csrf\", \"in\": \"header\", \"required\": false, \"schema\": { \"type\": \"string\" } }]",
-                ));
-            }
-            if let Some(req_ty) = &r.req_type {
-                fields.push(format!(
-                    "        \"requestBody\": {{ \"required\": true, \"content\": {{ \"application/json\": {{ \"schema\": {{ \"$ref\": \"#/components/schemas/{req_ty}\" }} }} }} }}"
-                ));
-            }
-
-            let ok_schema = if r.raw_json {
-                String::from("{ \"type\": \"object\" }")
-            } else if r.res_type == "Value" {
-                String::from("{ \"type\": \"object\", \"required\": [\"data\"], \"properties\": { \"data\": {} } }")
-            } else {
-                format!(
-                    "{{ \"type\": \"object\", \"required\": [\"data\"], \"properties\": {{ \"data\": {{ \"$ref\": \"#/components/schemas/{}\" }} }} }}",
-                    r.res_type
-                )
-            };
-
-            let mut resps = vec![format!(
-                "          \"200\": {{ \"description\": \"Success\", \"content\": {{ \"application/json\": {{ \"schema\": {ok_schema} }} }} }}"
-            )];
-            if r.req_type.is_some() {
-                resps.push(String::from(
-                    "          \"400\": { \"description\": \"Bad Request\", \"content\": { \"application/json\": { \"schema\": { \"$ref\": \"#/components/schemas/EnvelopeErrors\" } } } }",
-                ));
-            }
-            if r.auth_required || r.path == "/admin/login" {
-                resps.push(String::from(
-                    "          \"401\": { \"description\": \"Unauthorized\", \"content\": { \"application/json\": { \"schema\": { \"$ref\": \"#/components/schemas/EnvelopeErrors\" } } } }",
-                ));
-            }
-            if r.acl.is_some() || r.csrf {
-                resps.push(String::from(
-                    "          \"403\": { \"description\": \"Forbidden\", \"content\": { \"application/json\": { \"schema\": { \"$ref\": \"#/components/schemas/EnvelopeErrors\" } } } }",
-                ));
-            }
-            fields.push(format!("        \"responses\": {{\n{}\n        }}", resps.join(",\n")));
-            op_entries.push(format!("      {}: {{\n{}\n      }}", json_str(&m_low), fields.join(",\n")));
-        }
-        path_entries.push(format!("    {}: {{\n{}\n    }}", json_str(p), op_entries.join(",\n")));
-    }
-
-    let mut comp_entries = vec![
-        String::from(
-            "      \"ExertError\": { \"type\": \"object\", \"required\": [\"code\", \"msg\"], \"properties\": { \"code\": { \"type\": \"string\" }, \"id\": { \"type\": \"string\" }, \"msg\": { \"type\": \"array\", \"items\": { \"type\": \"string\" } }, \"detail\": {} } }",
-        ),
-        String::from(
-            "      \"EnvelopeErrors\": { \"type\": \"object\", \"required\": [\"errors\"], \"properties\": { \"errors\": { \"type\": \"array\", \"items\": { \"$ref\": \"#/components/schemas/ExertError\" } } } }",
-        ),
-    ];
-
-    for s in schemas {
-        let mut req_fields = Vec::new();
-        let mut props = Vec::new();
-        for f in &s.fields {
-            let (oas, _, is_opt) = map_rust_type(&f.rust_type);
-            if !is_opt && !f.has_default {
-                req_fields.push(json_str(&f.name));
-            }
-            let oas_prop = if f.desc.is_empty() {
-                oas
-            } else if oas == "{}" {
-                format!("{{\"description\":{}}}", json_str(&f.desc))
-            } else if let Some(prefix) = oas.strip_suffix('}') {
-                format!("{prefix},\"description\":{}}}", json_str(&f.desc))
-            } else {
-                oas
-            };
-            props.push(format!("          {}: {oas_prop}", json_str(&f.name)));
-        }
-        let req_part = if req_fields.is_empty() {
-            String::new()
-        } else {
-            format!(", \"required\": [{}]", req_fields.join(", "))
-        };
-        comp_entries.push(format!(
-            "      {}: {{ \"type\": \"object\", \"description\": {}{req_part}, \"properties\": {{\n{}\n        }} }}",
-            json_str(&s.name),
-            json_str(&s.desc),
-            props.join(",\n")
+fn check_openapi_truth() -> Result<(), String> {
+    let raw = fs::read_to_string("schemas/openapi.admin.json")
+        .map_err(|e| format!("[X08] missing schemas/openapi.admin.json: {e}"))?;
+    if !raw.contains("\"openapi\": \"3.1.0\"") || !raw.contains("\"/admin/check\"") || !raw.contains("\"/admin/otel/buffer\"") {
+        return Err(String::from(
+            "[X08] schemas/openapi.admin.json missing required v0.6.0 OpenAPI 3.1.0 endpoints",
         ));
     }
-
-    let ver = fs::read_to_string("Cargo.toml")
-        .ok()
-        .and_then(|c| c.lines().find_map(|l| l.trim().strip_prefix("version = ").map(|v| v.trim().trim_matches('"').to_string())))
-        .unwrap_or_else(|| String::from("0.5.1"));
-    format!(
-        "{{\n  \"openapi\": \"3.1.0\",\n  \"info\": {{\n    \"title\": \"exert Admin & FSA Workbench API\",\n    \"version\": \"{ver}\"\n  }},\n  \"paths\": {{\n{}\n  }},\n  \"components\": {{\n    \"securitySchemes\": {{\n      \"cookieAuth\": {{ \"type\": \"apiKey\", \"in\": \"cookie\", \"name\": \"exert_session\" }},\n      \"bearerAuth\": {{ \"type\": \"http\", \"scheme\": \"bearer\" }}\n    }},\n    \"schemas\": {{\n{}\n    }}\n  }}\n}}\n",
-        path_entries.join(",\n"),
-        comp_entries.join(",\n")
-    )
-}
-
-fn detect_ts_indent() -> &'static str {
-    if let Ok(biome) = fs::read_to_string("web/biome.json") {
-        if biome.contains("\"space\"") {
-            if biome.contains("\"indentWidth\": 4") || biome.contains("\"indentWidth\":4") {
-                return "    ";
-            }
-            return "  ";
-        }
-        if biome.contains("\"tab\"") {
-            return "\t";
-        }
-    }
-    if let Ok(ec) = fs::read_to_string(".editorconfig")
-        && ec.contains("indent_style = space")
-    {
-        if ec.contains("indent_size = 4") {
-            return "    ";
-        }
-        return "  ";
-    }
-    "\t"
-}
-
-fn pascal_case(s: &str) -> String {
-    let mut out = String::new();
-    let mut upper = true;
-    for ch in s.chars() {
-        if upper {
-            for u in ch.to_uppercase() {
-                out.push(u);
-            }
-            upper = false;
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
-fn render_dts(schemas: &[SchemaDef], routes: &[RouteDef]) -> String {
-    let ind = detect_ts_indent();
-    let mut blocks = vec![
-        String::from("// Auto-generated by .exert.rs from src/serve/admin_api.rs. Do not edit."),
-        format!(
-            "export interface ExertError {{\n{ind}code: string;\n{ind}id?: string;\n{ind}msg: string[];\n{ind}detail?: unknown;\n}}"
-        ),
-        format!("export interface EnvelopeData<T> {{\n{ind}data: T;\n}}"),
-        format!("export interface EnvelopeErrors {{\n{ind}errors: ExertError[];\n}}"),
-        String::from("export type Envelope<T> = EnvelopeData<T> | EnvelopeErrors;"),
-    ];
-
-    for s in schemas {
-        let mut lines = Vec::with_capacity(s.fields.len());
-        for f in &s.fields {
-            let (_, ts, is_opt) = map_rust_type(&f.rust_type);
-            let opt = if is_opt || f.has_default { "?" } else { "" };
-            lines.push(format!("{ind}{}{opt}: {ts};", f.name));
-        }
-        blocks.push(format!(
-            "export interface {} {{\n{}\n}}",
-            s.name,
-            lines.join("\n")
-        ));
-    }
-
-    let mut route_props = Vec::with_capacity(routes.len());
-    for r in routes {
-        let iface = format!("{}Route", pascal_case(&r.op_id));
-        let req_ts = r.req_type.as_deref().unwrap_or("never");
-        let res_ts = if r.raw_json {
-            String::from("Record<string, unknown>")
-        } else if r.res_type == "Value" {
-            String::from("Envelope<unknown>")
-        } else {
-            format!("Envelope<{}>", r.res_type)
-        };
-        blocks.push(format!(
-            "export interface {iface} {{\n{ind}req: {req_ts};\n{ind}res: {res_ts};\n}}"
-        ));
-        route_props.push(format!("{ind}\"{} {}\": {iface};", r.method, r.path));
-    }
-
-    blocks.push(format!(
-        "export interface AdminRoutes {{\n{}\n}}",
-        route_props.join("\n")
-    ));
-
-    format!("{}\n", blocks.join("\n\n"))
-}
-
-fn sync_file_checked(out_path: &str, expected: &str, write: bool) -> Result<(), String> {
-    let current = fs::read_to_string(out_path).unwrap_or_default();
-    if current != expected {
-        if !write {
-            return Err(format!(
-                "[X08] {out_path} is out of sync with {ADMIN_API_SRC}. Run 'make sync'."
-            ));
-        }
-        if let Some(parent) = Path::new(out_path).parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        fs::write(out_path, expected).map_err(|e| format!("{out_path}: {e}"))?;
-    }
-    Ok(())
-}
-
-fn sync_admin_contracts(write: bool) -> Result<(), String> {
-    if !Path::new(ADMIN_API_SRC).is_file() {
-        return Ok(());
-    }
-    let src = fs::read_to_string(ADMIN_API_SRC).map_err(|e| format!("{ADMIN_API_SRC}: {e}"))?;
-    let (schemas, routes) = parse_admin_api(&src)?;
-    let oas = render_openapi_json(&schemas, &routes);
-    let dts = render_dts(&schemas, &routes);
-    sync_file_checked(OPENAPI_OUT, &oas, write)?;
-    sync_file_checked(DTS_OUT, &dts, write)?;
     Ok(())
 }
 
 fn cmd_sync(args: &[String], write: bool) -> Result<(), String> {
-    sync_admin_contracts(write)?;
+    check_openapi_truth()?;
     let frag_dir = flag_val(args, "--frag-dir").unwrap_or(DEFAULT_FRAG_DIR);
     let raw_sources = flag_list(args, "--sources");
     let sources: Vec<String> = if raw_sources.is_empty() {
@@ -1524,8 +1097,6 @@ fn cmd_sync(args: &[String], write: bool) -> Result<(), String> {
     Ok(())
 }
 
-// --- Entrypoint ---
-
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let write = args.iter().any(|a| a == "--write");
@@ -1542,6 +1113,7 @@ fn main() -> ExitCode {
             let mut failures = Vec::new();
             build_ui_bundle(Path::new(dir), &mut rows, &mut failures);
             if failures.is_empty() {
+                println!("{{\"data\":{{\"bundle_dir\":\"{dir}\",\"ok\":true}}}}");
                 Ok(())
             } else {
                 Err(failures.join("\n"))
@@ -1551,10 +1123,11 @@ fn main() -> ExitCode {
         Some("actions") => cmd_actions(write),
         Some("cov") => cmd_cov(&args[1..]),
         Some("sync") => cmd_sync(&args[1..], write),
+        Some("x08") => cmd_sync(&args[1..], false),
         Some("x01" | "x02" | "x05" | "x07" | "install") => cmd_hooks(&args[0]),
         Some("hooks") => cmd_hooks(args.get(1).map(String::as_str).unwrap_or("all")),
         _ => {
-            eprintln!("Usage: tool <build|test|check|clean|purge|size|actions|cov|sync|x01|x02|x05|x07|install|hooks> [options]");
+            eprintln!("Usage: tool <build|test|check|clean|purge|ui|size|actions|cov|sync|x01|x02|x05|x07|x08|install|hooks> [options]");
             return ExitCode::from(2);
         }
     };

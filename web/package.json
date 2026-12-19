@@ -3,13 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "lint": "biome check .",
+    "lint": "biome check --error-on-warnings .",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test admin/z_unit.test.mjs",
-    "bench": "node --test admin/z_bench.test.mjs"
+    "test": "node --test admin/tests/unit.test.mjs",
+    "cdp": "node --test admin/tests/cdp.test.mjs",
+    "bench": "node --test admin/tests/bench.test.mjs"
   },
   "dependencies": {
-    "lmnop": "^0.5.0"
+    "lmnop": "^0.6.0"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.0.0",

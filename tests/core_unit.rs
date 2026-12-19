@@ -1,6 +1,7 @@
+use exert::bitset::{FilterExpr, NodeFlags, SmallBitSet};
 use exert::canon::{Canon, SourceDoc, stage_disabled_row};
 use exert::fsa::Session;
-use exert::model::{Envelope, ExertError, Handler, StepOut};
+use exert::model::{BatchOut, Envelope, ExertError, Handler, NodeStatus, StepOut};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
@@ -14,7 +15,7 @@ where
         match sess.next_action() {
             StepOut::Call { call } => {
                 let env = host(&call.id, &call.handler, call.stdin.as_ref());
-                sess.resume(&call.id, env).expect("resume");
+                sess.resume_timed(&call.id, env, Some(3)).expect("resume");
             }
             StepOut::Done { result } => return result,
         }
@@ -25,9 +26,10 @@ where
 fn positive_parse_and_validate_dag_fsa() {
     let raw = r#"
 {"kind":"meta","root":".","initial":"draft"}
+{"kind":"state","id":"draft","tags":{"stage":"open"}}
 {"kind":"fact","id":"amount","default":1000}
-{"kind":"tool","id":"score","op":"risk.score","args":["$amount"]}
-{"kind":"gate","id":"under_cap","op":"num.lte","args":["$score",50]}
+{"kind":"tool","id":"score","op":"risk.score","args":["$amount"],"tags":{"speed":"fast","stack":["rust"]}}
+{"kind":"gate","id":"under_cap","op":"num.lte","args":["$score",50],"tags":{"speed":"fast","stack":["rust","web"]}}
 {"kind":"tool","id":"notify","op":"mail.send","args":["approved"]}
 {"kind":"edge","id":"e_ok","from":"draft","on":"submit","to":"approved","priority":10,"gates":["under_cap"],"effects":["notify"]}
 "#;
@@ -38,6 +40,7 @@ fn positive_parse_and_validate_dag_fsa() {
     }])
     .expect("parse");
     let rep = canon.validate().expect("validate");
+    assert_eq!(rep.states, 1);
     assert_eq!(rep.facts, 1);
     assert_eq!(rep.tools, 2);
     assert_eq!(rep.gates, 1);
@@ -114,11 +117,11 @@ fn negative_dag_cycle_and_unknown_ref_rejected() {
 }
 
 #[test]
-fn positive_spread_and_dot_path_binding_with_dp_memo() {
+fn positive_spread_dot_path_env_and_dp_memo() {
     let raw = r#"
 {"kind":"fact","id":"cfg"}
 {"kind":"tool","id":"shared","op":"compute","args":["$cfg.max"]}
-{"kind":"gate","id":"g1","cmd":["check","$shared","...$cfg.files"]}
+{"kind":"gate","id":"g1","cmd":["check","$shared","...$cfg.files"],"env":{"MAX":"$cfg.max","STATIC":"ok"}}
 {"kind":"gate","id":"g2","cmd":["lint","$shared","...$cfg.files"]}
 "#;
     let canon = Canon::parse_sources(&[SourceDoc {
@@ -138,15 +141,23 @@ fn positive_spread_and_dot_path_binding_with_dp_memo() {
             shared_calls += 1;
             return Envelope::ok(json!("4096B"));
         }
-        if let Handler::Cmd { argv, cwd } = handler {
+        if let Handler::Cmd { argv, cwd, env } = handler {
             assert_eq!(cwd, "apps/web");
             assert_eq!(argv[1], "4096B");
             assert_eq!(&argv[2..], &["a.js", "b.js"]);
+            if id == "g1" {
+                assert_eq!(env.get("MAX").map(String::as_str), Some("4096"));
+                assert_eq!(env.get("STATIC").map(String::as_str), Some("ok"));
+            }
         }
         Envelope::ok(json!(true))
     });
     assert!(env.is_ok());
     assert_eq!(shared_calls, 1, "shared tool must be DP-memoized");
+    if let Envelope::Data { data } = env {
+        assert_eq!(data["stage_ms"]["shared"], 3);
+        assert!(data["elapsed_ms"].as_u64().unwrap() >= 9);
+    }
 }
 
 #[test]
@@ -171,6 +182,220 @@ fn negative_missing_fact_fails_closed_deterministically() {
 }
 
 #[test]
+fn positive_and_negative_four_state_disabled_and_state_circuit_breaker() {
+    let raw = r#"
+{"kind":"state","id":"frozen_target","enabled":false}
+{"kind":"gate","id":"g_live","op":"ok"}
+{"kind":"gate","id":"g_reject","enabled":false,"op":"ok"}
+{"kind":"gate","id":"g_waived","enabled":false,"on_disabled":"pass","op":"ok"}
+{"kind":"tool","id":"t_waived_prod","enabled":false,"on_disabled":"pass","op":"prod"}
+{"kind":"gate","id":"g_reads_waived","op":"use","args":["$t_waived_prod"]}
+{"kind":"edge","id":"e_frozen","from":"draft","on":"go","to":"frozen_target","priority":20,"gates":["g_live"]}
+{"kind":"edge","id":"e_fallback","from":"draft","on":"go","to":"manual_queue","priority":10,"gates":["g_waived"]}
+{"kind":"edge","id":"e_rejected","from":"draft","on":"strict","to":"approved","gates":["g_reject"]}
+"#;
+    let canon = Canon::parse_sources(&[SourceDoc {
+        name: "breaker.jsonl",
+        root: ".",
+        content: raw,
+    }])
+    .expect("parse");
+
+    // Static validation succeeds so toggles can be saved cleanly
+    let rep = canon.validate().expect("disabled nodes saveable");
+    assert_eq!(rep.disabled, 4);
+    assert_eq!(canon.node_status("ghost"), NodeStatus::Undefined);
+    assert_eq!(canon.node_status("g_live"), NodeStatus::Enabled);
+    assert_eq!(canon.node_status("g_reject"), NodeStatus::DisabledReject);
+    assert_eq!(canon.node_status("g_waived"), NodeStatus::DisabledPass);
+
+    // State circuit-breaker blocks e_frozen (priority 20) and falls through to e_fallback (waived gate)
+    let step_ok = drive(
+        Session::step(
+            canon.clone(),
+            "draft".into(),
+            "go".into(),
+            BTreeMap::new(),
+            true,
+        ),
+        |_, _, _| unreachable!("waived gate should not execute"),
+    );
+    let Envelope::Data { data } = step_ok else {
+        panic!("expected fallback transition");
+    };
+    assert_eq!(data["edge"], "e_fallback");
+    assert_eq!(data["to"], "manual_queue");
+    assert_eq!(data["waived"], json!(["g_waived"]));
+
+    // DisabledReject gate auto-rejects transition with E_NODE_DISABLED
+    let step_rej = drive(
+        Session::step(
+            canon.clone(),
+            "draft".into(),
+            "strict".into(),
+            BTreeMap::new(),
+            true,
+        ),
+        |_, _, _| unreachable!("rejected gate must not execute"),
+    );
+    match step_rej {
+        Envelope::Errors { errors } => assert_eq!(errors[0].code, "E_NODE_DISABLED"),
+        Envelope::Data { .. } => panic!("expected E_NODE_DISABLED"),
+    }
+
+    // Waived data producer must NOT fabricate fake data for downstream $t_waived_prod consumer
+    let no_fake = drive(
+        Session::check(canon, vec!["g_reads_waived".into()], BTreeMap::new()),
+        |_, _, _| unreachable!("must fail closed with E_FACT_MISSING"),
+    );
+    match no_fake {
+        Envelope::Errors { errors } => assert_eq!(errors[0].code, "E_FACT_MISSING"),
+        Envelope::Data { .. } => panic!("expected E_FACT_MISSING"),
+    }
+}
+
+#[test]
+fn positive_and_negative_smallbitset_tags_and_filters() {
+    // SmallBitSet inline + heap spill >= 64
+    let mut a = SmallBitSet::new();
+    let mut b = SmallBitSet::new();
+    a.set(3);
+    a.set(70);
+    b.set(70);
+    b.set(130);
+    assert!(a.contains(3));
+    assert!(a.contains(70));
+    assert!(!a.contains(130));
+    assert!(a.intersects(&b));
+    assert!(!a.is_superset(&b));
+    a.union_with(&b);
+    assert!(a.is_superset(&b));
+    assert_eq!(a.count_ones(), 3);
+
+    // NodeFlags bitmask checks
+    let f = NodeFlags::new(NodeFlags::ENABLED).with(NodeFlags::IS_GATE);
+    assert!(f.is_enabled());
+    assert!(f.is_gate());
+    assert!(!f.waives_on_disable());
+    assert!(!f.without(NodeFlags::ENABLED).is_enabled());
+
+    // Valid lowercase tags + FilterExpr filtering
+    let raw = r#"
+{"kind":"gate","id":"g.fast_rust","op":"ok","tags":{"speed":"fast","stack":["rust"]}}
+{"kind":"gate","id":"g.slow_both","op":"ok","tags":{"speed":"slow","stack":["rust","web"]}}
+{"kind":"tool","id":"t.fast_web","op":"ok","tags":{"speed":"fast","stack":["web"]}}
+"#;
+    let canon = Canon::parse_sources(&[SourceDoc {
+        name: "tags.jsonl",
+        root: ".",
+        content: raw,
+    }])
+    .expect("parse");
+
+    let filters = vec![
+        FilterExpr::parse("speed=fast").expect("f1"),
+        FilterExpr::parse("stack=rust,web").expect("f2"),
+    ];
+    let env = drive(
+        Session::check_filtered(canon.clone(), vec![], &filters, BTreeMap::new()),
+        |id, _, _| {
+            assert_eq!(id, "g.fast_rust");
+            Envelope::ok(json!(true))
+        },
+    );
+    assert!(env.is_ok());
+
+    // Negated filter speed!=slow with @kind=tool
+    let tool_filters = vec![
+        FilterExpr::parse("@kind=tool").expect("kind"),
+        FilterExpr::parse("speed!=slow").expect("ne"),
+    ];
+    let env2 = drive(
+        Session::check_filtered(canon, vec![], &tool_filters, BTreeMap::new()),
+        |id, _, _| {
+            assert_eq!(id, "t.fast_web");
+            Envelope::ok(json!(true))
+        },
+    );
+    assert!(env2.is_ok());
+
+    // Negative tag cases: uppercase slug, mutex vs set conflict, empty set, duplicate value
+    let bad = r#"
+{"kind":"gate","id":"g1","op":"ok","tags":{"speed":"FAST"}}
+{"kind":"gate","id":"g2","op":"ok","tags":{"axis":"one"}}
+{"kind":"gate","id":"g3","op":"ok","tags":{"axis":["one","two"]}}
+{"kind":"gate","id":"g4","op":"ok","tags":{"empty":[]}}
+{"kind":"gate","id":"g5","op":"ok","tags":{"dup":["a","a"]}}
+"#;
+    let errs = Canon::parse_sources(&[SourceDoc {
+        name: "bad_tags.jsonl",
+        root: ".",
+        content: bad,
+    }])
+    .expect_err("must reject bad tags");
+    let codes: Vec<&str> = errs.iter().map(|e| e.code.as_str()).collect();
+    assert!(codes.contains(&"E_TAG_INVALID"));
+    assert!(codes.contains(&"E_TAG_TYPE_CONFLICT"));
+    assert!(codes.contains(&"E_TAG_EMPTY"));
+    assert!(codes.contains(&"E_TAG_DUP"));
+    assert!(FilterExpr::parse("missing_op").is_err());
+    assert!(FilterExpr::parse("UPPER=fast").is_err());
+}
+
+#[test]
+fn positive_needs_ordering_and_parallel_kahn_waves() {
+    let raw = r#"
+{"kind":"tool","id":"build","op":"build"}
+{"kind":"gate","id":"g1","op":"chk1","needs":["build"]}
+{"kind":"gate","id":"g2","op":"chk2","needs":["build"]}
+{"kind":"gate","id":"g3","op":"chk3","needs":["g1","g2"]}
+"#;
+    let canon = Canon::parse_sources(&[SourceDoc {
+        name: "waves.jsonl",
+        root: ".",
+        content: raw,
+    }])
+    .expect("parse");
+    canon.validate().expect("valid");
+
+    let mut sess = Session::check(canon, vec!["g3".into()], BTreeMap::new());
+
+    // Wave 0: [build]
+    let BatchOut::Calls { calls: w0 } = sess.next_ready_batch() else {
+        panic!("expected wave 0");
+    };
+    assert_eq!(w0.len(), 1);
+    assert_eq!(w0[0].id, "build");
+    sess.resume_timed("build", Envelope::ok(json!(true)), Some(5))
+        .unwrap();
+
+    // Wave 1: [g1, g2] ready concurrently
+    let BatchOut::Calls { calls: w1 } = sess.next_ready_batch() else {
+        panic!("expected wave 1");
+    };
+    let w1_ids: Vec<&str> = w1.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(w1_ids, vec!["g1", "g2"]);
+    sess.resume_timed("g2", Envelope::ok(json!(true)), Some(4))
+        .unwrap();
+    sess.resume_timed("g1", Envelope::ok(json!(true)), Some(6))
+        .unwrap();
+
+    // Wave 2: [g3]
+    let BatchOut::Calls { calls: w2 } = sess.next_ready_batch() else {
+        panic!("expected wave 2");
+    };
+    assert_eq!(w2.len(), 1);
+    assert_eq!(w2[0].id, "g3");
+    sess.resume_timed("g3", Envelope::ok(json!(true)), Some(2))
+        .unwrap();
+
+    let BatchOut::Done { result } = sess.next_ready_batch() else {
+        panic!("expected done");
+    };
+    assert!(result.is_ok());
+}
+
+#[test]
 fn edge_fsa_priority_probe_dry_run_and_fault_to_compensation() {
     let raw = r#"
 {"kind":"fact","id":"amt"}
@@ -190,7 +415,6 @@ fn edge_fsa_priority_probe_dry_run_and_fault_to_compensation() {
     let mut facts = BTreeMap::new();
     facts.insert("amt".into(), json!(3000));
 
-    // 1. Probe lists e_fast passable and e_vp blocked without running disburse.
     let probe = drive(
         Session::probe(canon.clone(), "review".into(), None, facts.clone()),
         |id, _, _| match id {
@@ -209,7 +433,6 @@ fn edge_fsa_priority_probe_dry_run_and_fault_to_compensation() {
     assert_eq!(data["passable"][0]["edge"], "e_fast");
     assert!(data["blocked"]["e_vp"].is_array());
 
-    // 2. Dry-run step skips disburse.
     let dry = drive(
         Session::step(
             canon.clone(),
@@ -229,7 +452,6 @@ fn edge_fsa_priority_probe_dry_run_and_fault_to_compensation() {
     assert_eq!(data["to"], "approved");
     assert_eq!(data["dry_run"], true);
 
-    // 3. Live step where Phase-2 effect fails routes cleanly to fault_to.
     let faulted = drive(
         Session::step(canon, "review".into(), "submit".into(), facts, false),
         |id, _, _| match id {
@@ -248,11 +470,14 @@ fn edge_fsa_priority_probe_dry_run_and_fault_to_compensation() {
 }
 
 #[test]
-fn positive_stage_disabled_row_forces_enabled_false() {
-    let out = stage_disabled_row(r#"{"kind":"gate","id":"x","enabled":true,"cmd":["echo","hi"]}"#)
-        .expect("stage");
+fn positive_stage_disabled_row_forces_enabled_false_and_strips_waiver() {
+    let out = stage_disabled_row(
+        r#"{"kind":"gate","id":"x","enabled":true,"on_disabled":"pass","cmd":["echo","hi"]}"#,
+    )
+    .expect("stage");
     let v: Value = serde_json::from_str(&out).expect("json");
     assert_eq!(v["enabled"], false);
+    assert!(v.get("on_disabled").is_none());
 }
 
 #[test]
@@ -280,7 +505,6 @@ fn positive_emit_unit_fragment_when_requested() {
 
 #[test]
 fn negative_schema_and_fsa_validation_guards() {
-    // Both cmd and op declared, empty id, invalid JSON, unknown gate/effect, disabled node
     let bad = r#"
 not-json
 {"kind":"fact","id":""}
@@ -311,7 +535,6 @@ not-json
     .expect("parse");
     let v_errs = c.validate().expect_err("must fail validate");
     let v_codes: Vec<&str> = v_errs.iter().map(|e| e.code.as_str()).collect();
-    assert!(v_codes.contains(&"E_NODE_DISABLED"));
     assert!(v_codes.contains(&"E_UNKNOWN_GATE"));
     assert!(v_codes.contains(&"E_UNKNOWN_EFFECT"));
 }
@@ -334,7 +557,6 @@ fn edge_session_protocol_errors_and_nested_op_templates() {
     let mut facts = BTreeMap::new();
     facts.insert("cfg".into(), json!({ "x": 7, "list": [1, 2] }));
 
-    // Missing edge returns E_NO_EDGE immediately
     let mut no_edge = Session::step(
         canon.clone(),
         "s0".into(),
@@ -350,7 +572,6 @@ fn edge_session_protocol_errors_and_nested_op_templates() {
         }
     ));
 
-    // Resume protocol guards: no pending call, awaiting resume, id mismatch
     let mut sess = Session::check(canon, vec!["g1".into()], facts);
     assert_eq!(
         sess.resume("t1", Envelope::ok(json!(1))).unwrap_err().code,
@@ -383,11 +604,10 @@ fn edge_session_protocol_errors_and_nested_op_templates() {
 
 #[cfg(feature = "cmd")]
 #[test]
-fn positive_and_negative_runner_exec_call() {
+fn positive_and_negative_runner_exec_call_and_parallel_waves() {
     use exert::model::CallReq;
-    use exert::runner::{exec_call, run_session};
+    use exert::runner::{exec_call, run_session, run_session_jobs};
 
-    // Host op rejected by cmd runner
     let op_res = exec_call(&CallReq {
         id: "op1".into(),
         handler: Handler::Op {
@@ -399,52 +619,54 @@ fn positive_and_negative_runner_exec_call() {
     });
     assert!(!op_res.is_ok());
 
-    // Missing binary -> E_EXEC_SPAWN
     let spawn_err = exec_call(&CallReq {
         id: "bad_bin".into(),
         handler: Handler::Cmd {
             argv: vec!["__exert_no_such_binary_xyz__".into()],
             cwd: ".".into(),
+            env: BTreeMap::new(),
         },
         stdin: None,
         timeout_ms: None,
     });
     assert!(!spawn_err.is_ok());
 
-    // ANSI + charset stripping + line framing
+    let mut env_map = BTreeMap::new();
+    env_map.insert("EXERT_TEST_VAL".into(), "from-env".into());
     let ansi = exec_call(&CallReq {
         id: "ansi".into(),
         handler: Handler::Cmd {
             argv: vec![
                 "sh".into(),
                 "-c".into(),
-                "printf '\\033[31mclean\\033[0m\\033(B\\n'".into(),
+                "printf '\\033[31m%s\\033[0m\\033(B\\n' \"$EXERT_TEST_VAL\"".into(),
             ],
             cwd: ".".into(),
+            env: env_map,
         },
         stdin: None,
         timeout_ms: None,
     });
-    assert_eq!(ansi, Envelope::ok(json!(["clean"])));
+    assert_eq!(ansi, Envelope::ok(json!(["from-env"])));
 
-    // Stdin JSON piping + structured envelope pass-through
     let piped = exec_call(&CallReq {
         id: "cat_json".into(),
         handler: Handler::Cmd {
             argv: vec!["cat".into()],
             cwd: ".".into(),
+            env: BTreeMap::new(),
         },
         stdin: Some(json!({ "data": { "echo": 99 } })),
         timeout_ms: None,
     });
     assert_eq!(piped, Envelope::ok(json!({ "echo": 99 })));
 
-    // Timeout enforcement
     let timed = exec_call(&CallReq {
         id: "slow".into(),
         handler: Handler::Cmd {
             argv: vec!["sleep".into(), "2".into()],
             cwd: ".".into(),
+            env: BTreeMap::new(),
         },
         stdin: None,
         timeout_ms: Some(40),
@@ -454,32 +676,168 @@ fn positive_and_negative_runner_exec_call() {
         Envelope::Data { .. } => panic!("expected timeout"),
     }
 
-    // Non-zero exit -> E_GATE_FAILED
     let fail = exec_call(&CallReq {
         id: "fail_cmd".into(),
         handler: Handler::Cmd {
             argv: vec!["sh".into(), "-c".into(), "echo boom >&2; exit 1".into()],
             cwd: ".".into(),
+            env: BTreeMap::new(),
         },
         stdin: None,
         timeout_ms: None,
     });
     assert!(!fail.is_ok());
 
-    // End-to-end run_session with cmd handler
     let canon = Canon::parse_sources(&[SourceDoc {
         name: "run.jsonl",
         root: ".",
-        content: r#"{"kind":"gate","id":"ok","cmd":["sh","-c","echo '{\"data\":true}'"]}"#,
+        content: concat!(
+            "{\"kind\":\"gate\",\"id\":\"a\",\"cmd\":[\"sh\",\"-c\",\"echo '{\\\"data\\\":1}'\"]}\n",
+            "{\"kind\":\"gate\",\"id\":\"b\",\"cmd\":[\"sh\",\"-c\",\"echo '{\\\"data\\\":2}'\"]}\n",
+            "{\"kind\":\"gate\",\"id\":\"c\",\"needs\":[\"a\",\"b\"],\"cmd\":[\"sh\",\"-c\",\"echo '{\\\"data\\\":3}'\"]}\n"
+        ),
     }])
     .expect("parse");
-    let res = run_session(Session::check(canon, vec![], BTreeMap::new()));
+    let res = run_session(Session::check(canon.clone(), vec![], BTreeMap::new()));
     assert!(res.is_ok());
+    let par = run_session_jobs(Session::check(canon, vec![], BTreeMap::new()), 4, None);
+    assert!(par.is_ok());
 }
+
+#[cfg(feature = "otel")]
+#[test]
+fn positive_otel_ring_persistence_and_http_otlp_export() {
+    use exert::otel::{
+        InstrumentationScope, KeyValue, LogData, MetricKind, MetricPoint, MetricValue, OtelHub,
+        OtelRing, ResourceInfo, SeverityNumber, SpanData, SpanKind, StatusCode, format_span_id,
+        format_trace_id,
+    };
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
+    // 1. Sans-I/O OtelRing wrap-around + OTLP JSON encoding
+    let mut ring = OtelRing::with_capacity(2);
+    for i in 1..=3_u64 {
+        ring.push_span(SpanData {
+            seq: 0,
+            trace_id: format_trace_id(0, i),
+            span_id: format_span_id(i),
+            parent_span_id: None,
+            name: format!("sp.{i}"),
+            kind: SpanKind::Internal,
+            start_time_unix_nano: 1_000 * i,
+            end_time_unix_nano: 2_000 * i,
+            status_code: StatusCode::Ok,
+            status_message: String::new(),
+            attributes: vec![KeyValue::int("n", i as i64)],
+        });
+    }
+    ring.push_log(LogData {
+        seq: 0,
+        time_unix_nano: 5000,
+        severity_number: SeverityNumber::Warn,
+        severity_text: String::from("WARN"),
+        body: String::from("check"),
+        trace_id: Some(format_trace_id(0, 1)),
+        span_id: Some(format_span_id(1)),
+        attributes: vec![KeyValue::bool("ok", true)],
+    });
+    ring.push_metric(MetricPoint {
+        seq: 0,
+        name: String::from("exert.cnt"),
+        unit: String::from("1"),
+        kind: MetricKind::Sum,
+        time_unix_nano: 6000,
+        value: MetricValue::Int(42),
+        attributes: vec![KeyValue::str("env", "test")],
+    });
+    assert_eq!(ring.stats().buffered_spans, 2);
+    assert_eq!(ring.stats().spans_total, 3);
+    let bundle =
+        ring.encode_host_bundle_json(&ResourceInfo::default(), &InstrumentationScope::default());
+    let parsed: Value = serde_json::from_str(&bundle).expect("valid host bundle JSON");
+    assert!(parsed["traces"]["resourceSpans"].is_array());
+    assert!(parsed["logs"]["resourceLogs"].is_array());
+    assert!(parsed["metrics"]["resourceMetrics"].is_array());
+
+    // 2. OtelHub local NDJSON file persistence + hydration + mock OTLP/HTTP collector with custom header
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock otlp");
+    let port = listener.local_addr().expect("addr").port();
+    let captured = Arc::new(Mutex::new(Vec::<String>::new()));
+    let cap_srv = Arc::clone(&captured);
+
+    let srv = thread::spawn(move || {
+        for incoming in listener.incoming().take(3) {
+            let Ok(mut s) = incoming else {
+                break;
+            };
+            let mut buf = vec![0_u8; 8192];
+            let n = s.read(&mut buf).unwrap_or(0);
+            cap_srv
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&buf[..n]).into_owned());
+            let _ =
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+        }
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("exert_otel_unit_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp_dir);
+    let otel_file = tmp_dir.join("otel.jsonl");
+
+    let hub = OtelHub::with_endpoint(
+        64,
+        &format!("http://127.0.0.1:{port}"),
+        vec![(String::from("Authorization"), String::from("Bearer secret"))],
+        Some(otel_file.clone()),
+    );
+    hub.emit_span(
+        "exec.node.demo",
+        SpanKind::Internal,
+        (100, 200),
+        (StatusCode::Ok, ""),
+        vec![KeyValue::str("k", "v")],
+    );
+    hub.emit_log(SeverityNumber::Info, "hello otlp", vec![]);
+    hub.emit_metric(
+        "exert.node.duration_ms",
+        "ms",
+        MetricKind::Gauge,
+        MetricValue::Double(12.5),
+        vec![],
+    );
+    hub.force_flush();
+    hub.shutdown();
+    let _ = srv.join();
+
+    let reqs = captured.lock().unwrap();
+    assert_eq!(reqs.len(), 3);
+    assert!(
+        reqs.iter()
+            .any(|r| r.contains("POST /v1/traces") && r.contains("Authorization: Bearer secret"))
+    );
+    assert!(reqs.iter().any(|r| r.contains("POST /v1/logs")));
+    assert!(reqs.iter().any(|r| r.contains("POST /v1/metrics")));
+
+    // Hydrate a fresh hub from persisted NDJSON file
+    let hydrated = OtelHub::local(64, Some(otel_file));
+    assert_eq!(hydrated.stats().buffered_spans, 1);
+    assert_eq!(hydrated.stats().buffered_logs, 1);
+    assert_eq!(hydrated.stats().buffered_metrics, 1);
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+}
+
+#[cfg(all(feature = "ffi", target_pointer_width = "64"))]
+static FFI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(all(feature = "ffi", target_pointer_width = "64"))]
 #[test]
 fn positive_and_negative_ffi_coroutine_roundtrip() {
+    let _ffi_guard = FFI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     use exert::unsafe_ffi::{
         OP_ABI_VERSION, OP_CHECK, OP_CLEAR, OP_LOAD, OP_PROBE, OP_RESUME, OP_STEP, OP_VALIDATE,
         alloc, dealloc, exert_call,
@@ -514,16 +872,20 @@ fn positive_and_negative_ffi_coroutine_roundtrip() {
 
     let rules = r#"
 {"kind":"fact","id":"n","default":1}
-{"kind":"gate","id":"g","op":"ok","args":["$n"]}
+{"kind":"gate","id":"g","op":"ok","args":["$n"],"tags":{"speed":"fast"}}
 {"kind":"edge","id":"e","from":"s0","on":"go","to":"s1","gates":["g"]}
 "#;
     assert!(call_ffi(OP_LOAD, rules)["data"]["fingerprint"].is_string());
     assert_eq!(call_ffi(OP_VALIDATE, "")["data"]["gates"], 1);
 
-    let chk = call_ffi(OP_CHECK, r#"{"targets":["g"]}"#);
+    let chk = call_ffi(OP_CHECK, r#"{"filters":["speed=fast"]}"#);
     assert_eq!(chk["status"], "call");
-    let done = call_ffi(OP_RESUME, r#"{"id":"g","envelope":{"data":true}}"#);
+    let done = call_ffi(
+        OP_RESUME,
+        r#"{"id":"g","envelope":{"data":true},"elapsed_ms":7}"#,
+    );
     assert_eq!(done["status"], "done");
+    assert_eq!(done["result"]["data"]["stage_ms"]["g"], 7);
 
     let prb = call_ffi(OP_PROBE, r#"{"state":"s0"}"#);
     assert_eq!(prb["status"], "call");
@@ -540,11 +902,7 @@ fn positive_and_negative_ffi_coroutine_roundtrip() {
 
 #[test]
 fn edge_dag_topo_and_binding_coverage() {
-    use exert::canon::{Canon, SourceDoc};
     use exert::dag::{build_call, topo_order};
-    use exert::model::Handler;
-    use serde_json::{Value, json};
-    use std::collections::BTreeMap;
 
     let src = concat!(
         "{\"kind\":\"fact\",\"id\":\"arr\",\"default\":[\"x\",null,42]}\n",
@@ -563,7 +921,6 @@ fn edge_dag_topo_and_binding_coverage() {
     }])
     .expect("parse");
 
-    // topo_order: unknown target, disabled target, disabled dependency
     assert_eq!(
         topo_order(&canon, &["ghost".into()]).unwrap_err()[0].code,
         "E_UNKNOWN_NODE"
@@ -580,7 +937,6 @@ fn edge_dag_topo_and_binding_coverage() {
     let facts: BTreeMap<String, Value> = BTreeMap::new();
     let memo: BTreeMap<String, Value> = BTreeMap::new();
 
-    // cmd_bind: array index, null -> "", number -> "42", ...$scalar single spread, literal stdin
     let call_ok = build_call(&canon.execs["cmd_bind"], &canon, &facts, &memo).expect("cmd_bind");
     match call_ok.handler {
         Handler::Cmd { argv, .. } => assert_eq!(argv, vec!["run", "x", "", "42", "7"]),
@@ -588,15 +944,12 @@ fn edge_dag_topo_and_binding_coverage() {
     }
     assert_eq!(call_ok.stdin, Some(json!("literal-in")));
 
-    // cmd_miss: missing $ref, ...$missing, and $stdin
     let err_cmd = build_call(&canon.execs["cmd_miss"], &canon, &facts, &memo).unwrap_err();
     assert_eq!(err_cmd.code, "E_FACT_MISSING");
 
-    // op_bind: ...$scalar single spread, invalid path on scalar, ...$missing, $missing
     let err_op = build_call(&canon.execs["op_bind"], &canon, &facts, &memo).unwrap_err();
     assert_eq!(err_op.code, "E_FACT_MISSING");
 
-    // op_noargs: Handler::Op with args: None
     let call_noargs =
         build_call(&canon.execs["op_noargs"], &canon, &facts, &memo).expect("op_noargs");
     match call_noargs.handler {
@@ -610,12 +963,6 @@ fn edge_dag_topo_and_binding_coverage() {
 
 #[test]
 fn edge_fsa_session_all_modes_and_memo_err_coverage() {
-    use exert::canon::{Canon, SourceDoc};
-    use exert::fsa::Session;
-    use exert::model::{Envelope, ExertError, StepOut};
-    use serde_json::json;
-    use std::collections::BTreeMap;
-
     let src = concat!(
         "{\"kind\":\"fact\",\"id\":\"req_f\"}\n",
         "{\"kind\":\"gate\",\"id\":\"g_fail\",\"cmd\":[\"false\"]}\n",
@@ -636,7 +983,6 @@ fn edge_fsa_session_all_modes_and_memo_err_coverage() {
     }])
     .expect("parse");
 
-    // 1. Session::check with invalid target + known_states()
     let mut bad_chk = Session::check(canon.clone(), vec!["ghost".into()], BTreeMap::new());
     assert!(matches!(
         bad_chk.next_action(),
@@ -644,10 +990,8 @@ fn edge_fsa_session_all_modes_and_memo_err_coverage() {
             result: Envelope::Errors { .. }
         }
     ));
-    let states = bad_chk.known_states();
-    assert!(states.contains("s_comp"));
+    assert!(bad_chk.known_states().contains("s_comp"));
 
-    // 2. Session::check receiving Envelope::Errors on resume
     let mut err_chk = Session::check(canon.clone(), vec!["g_fail".into()], BTreeMap::new());
     let StepOut::Call { call } = err_chk.next_action() else {
         panic!("expected call");
@@ -665,7 +1009,6 @@ fn edge_fsa_session_all_modes_and_memo_err_coverage() {
         }
     ));
 
-    // 3. Session::probe across bad gate plan, failing gate, cached memo_err reuse, and missing-fact build_call err
     let mut prb = Session::probe(
         canon.clone(),
         "s0".into(),
@@ -688,7 +1031,6 @@ fn edge_fsa_session_all_modes_and_memo_err_coverage() {
     };
     assert_eq!(data["blocked"].as_object().unwrap().len(), 4);
 
-    // 4. Session::step across bad gate plan, failing gate, cached memo_err, missing-fact, all blocked
     let mut stp_blk = Session::step(
         canon.clone(),
         "s0".into(),
@@ -712,7 +1054,6 @@ fn edge_fsa_session_all_modes_and_memo_err_coverage() {
         }
     ));
 
-    // 5. Session::step with broken Phase-2 effect topo_order
     let mut stp_bad_eff = Session::step(
         canon.clone(),
         "s_eff".into(),
@@ -727,7 +1068,6 @@ fn edge_fsa_session_all_modes_and_memo_err_coverage() {
         }
     ));
 
-    // 6. Session::step Phase-2 failure with fault_to = None -> Envelope::Errors
     let mut stp_nf = Session::step(
         canon.clone(),
         "s_nf".into(),
@@ -751,7 +1091,6 @@ fn edge_fsa_session_all_modes_and_memo_err_coverage() {
         }
     ));
 
-    // 7. Session::check build_call error (missing fact)
     let mut miss_chk = Session::check(canon, vec!["g_miss".into()], BTreeMap::new());
     assert!(matches!(
         miss_chk.next_action(),
@@ -759,5 +1098,280 @@ fn edge_fsa_session_all_modes_and_memo_err_coverage() {
             result: Envelope::Errors { .. }
         }
     ));
-    let _ = json!(null);
+}
+
+#[test]
+fn negative_failed_needs_blocks_downstream_wave() {
+    let raw = r#"
+{"kind":"gate","id":"build_tool","op":"build"}
+{"kind":"gate","id":"downstream","op":"check","needs":["build_tool"]}
+{"kind":"gate","id":"independent","op":"ok"}
+"#;
+    let canon = Canon::parse_sources(&[SourceDoc {
+        name: "cascade.jsonl",
+        root: ".",
+        content: raw,
+    }])
+    .expect("parse");
+
+    let mut called = Vec::new();
+    let res = drive(
+        Session::check(canon, vec![], BTreeMap::new()),
+        |id, _, _| {
+            called.push(id.to_string());
+            match id {
+                "build_tool" => Envelope::err(vec![ExertError::new(
+                    "E_BUILD_FAIL",
+                    Some(id.into()),
+                    "compile failed",
+                )]),
+                "independent" => Envelope::ok(json!(true)),
+                other => {
+                    unreachable!("downstream node '{other}' must not execute after needs failure")
+                }
+            }
+        },
+    );
+    assert_eq!(called, vec!["build_tool", "independent"]);
+    match res {
+        Envelope::Errors { errors } => {
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0].code, "E_BUILD_FAIL");
+        }
+        Envelope::Data { .. } => panic!("expected E_BUILD_FAIL"),
+    }
+}
+
+#[cfg(all(feature = "query", feature = "rbac"))]
+#[test]
+fn positive_query_neighbors_and_bitset_edges() {
+    use exert::bitset::glob_matches;
+    use exert::query::{QueryOpts, neighbors_of, query_canon, read_node_resource};
+    use exert::rbac::{actor_allows_probe, actor_allows_step, actor_allows_tool};
+
+    let raw = r#"
+{"kind":"meta","session_env":"Q_SESS"}
+{"kind":"state","id":"draft","tags":{"tier":"core"}}
+{"kind":"fact","id":"amt","default":100}
+{"kind":"tool","id":"score","op":"risk","args":["$amt"],"tags":{"speed":"fast","stack":["rust"]}}
+{"kind":"gate","id":"ok","op":"lte","args":["$score",500],"needs":["score"],"tags":{"speed":"fast","stack":["rust","web"]}}
+{"kind":"tool","id":"pay","op":"bank","args":["$amt"]}
+{"kind":"edge","id":"e1","from":"draft","on":"go","to":"done","gates":["ok"],"effects":["pay"],"fault_to":"retry"}
+{"kind":"acl","id":"role.op","allow":["probe:draft","step:draft:go","mcp:call:pay"]}
+{"kind":"actor","id":"bot","roles":["role.op"],"token_env":"Q_BOT"}
+"#;
+    let canon = Canon::parse_sources(&[SourceDoc {
+        name: "q.jsonl",
+        root: ".",
+        content: raw,
+    }])
+    .expect("parse");
+    canon.validate().expect("valid");
+
+    // RBAC bitset helpers
+    assert!(actor_allows_probe(&canon, "bot", "draft"));
+    assert!(!actor_allows_probe(&canon, "bot", "done"));
+    assert!(actor_allows_step(&canon, "bot", "draft", "go"));
+    assert!(actor_allows_tool(&canon, "bot", "pay"));
+    assert!(!actor_allows_tool(&canon, "bot", "score"));
+
+    // SmallBitSet + NodeFlags + TagInterner + glob_matches edge coverage
+    let empty = SmallBitSet::default();
+    assert!(empty.is_empty());
+    let mut s1 = SmallBitSet::new();
+    let mut s2 = SmallBitSet::new();
+    s1.set(5);
+    s2.set(5);
+    assert_eq!(s1, s2);
+    s2.set(140);
+    s1.union_with(&s2);
+    assert_eq!(s1, s2);
+    assert_eq!(
+        NodeFlags::new(NodeFlags::ENABLED).bits(),
+        NodeFlags::ENABLED
+    );
+    assert!(canon.tag_interner.bits_for_key("stack").is_some());
+    assert!(!canon.edge_effective_tag_bits(&canon.edges[0]).is_empty());
+    assert!(glob_matches("*mid*", "pre_mid_post"));
+    assert!(glob_matches("*_end", "item_end"));
+    assert!(!glob_matches("*_end", "item_start"));
+
+    // FilterExpr @enabled & @id
+    let f_en = FilterExpr::parse("@enabled=true").unwrap();
+    let f_id = FilterExpr::parse("@id=o*").unwrap();
+    let q = query_canon(
+        &canon,
+        &QueryOpts {
+            text: "",
+            kinds: &[String::from("gate")],
+            filters: &[f_en, f_id],
+            limit: 10,
+            include_neighbors: true,
+        },
+    );
+    assert_eq!(q["total"], 1);
+    assert!(q["matches"][0]["neighbors"]["incoming"].is_array());
+
+    // 1-hop neighbors across state, edge, tool, acl, actor, and read_node_resource
+    let nb_edge = neighbors_of(&canon, "e1");
+    assert!(
+        nb_edge
+            .incoming
+            .iter()
+            .any(|l| l.id == "draft" && l.rel == "from")
+    );
+    assert!(
+        nb_edge
+            .outgoing
+            .iter()
+            .any(|l| l.id == "done" && l.rel == "to")
+    );
+    assert!(
+        nb_edge
+            .outgoing
+            .iter()
+            .any(|l| l.id == "retry" && l.rel == "fault_to")
+    );
+    assert!(
+        nb_edge
+            .outgoing
+            .iter()
+            .any(|l| l.id == "ok" && l.rel == "gate")
+    );
+    assert!(
+        nb_edge
+            .outgoing
+            .iter()
+            .any(|l| l.id == "pay" && l.rel == "effect")
+    );
+
+    let nb_role = neighbors_of(&canon, "role.op");
+    assert!(
+        nb_role
+            .incoming
+            .iter()
+            .any(|l| l.id == "bot" && l.rel == "role")
+    );
+    let nb_bot = neighbors_of(&canon, "bot");
+    assert!(
+        nb_bot
+            .outgoing
+            .iter()
+            .any(|l| l.id == "role.op" && l.rel == "role")
+    );
+
+    let node_res = read_node_resource(&canon, "ok").expect("ok node");
+    assert_eq!(node_res["needs"], json!(["score"]));
+    assert!(read_node_resource(&canon, "missing").is_none());
+}
+
+#[cfg(feature = "otel")]
+#[test]
+fn positive_otel_helpers_and_kv_decoding() {
+    use exert::otel::otlp::parse_kv_pairs;
+    use exert::otel::{KeyValue, OtelHub, OtelRing, SeverityNumber};
+
+    for sev in [
+        SeverityNumber::Trace,
+        SeverityNumber::Debug,
+        SeverityNumber::Info,
+        SeverityNumber::Warn,
+        SeverityNumber::Error,
+        SeverityNumber::Fatal,
+    ] {
+        assert!(!sev.as_str().is_empty());
+    }
+    let kv_f = KeyValue::float("ratio", 0.5);
+    assert_eq!(kv_f.key, "ratio");
+
+    let pairs = parse_kv_pairs("Authorization=Bearer%20abc%2F123, x-tenant=demo");
+    assert_eq!(
+        pairs,
+        vec![
+            (
+                String::from("Authorization"),
+                String::from("Bearer abc/123")
+            ),
+            (String::from("x-tenant"), String::from("demo")),
+        ]
+    );
+
+    let mut ring = OtelRing::default();
+    ring.clear();
+    assert_eq!(ring.stats().buffered_spans, 0);
+
+    let hub = OtelHub::from_env();
+    assert_eq!(hub.resource().service_name, "exert");
+    assert_eq!(hub.scope().name, "exert.otel");
+    assert!(!hub.has_exporter());
+}
+
+#[cfg(all(feature = "ffi", target_pointer_width = "64"))]
+#[test]
+fn negative_ffi_error_paths() {
+    let _ffi_guard = FFI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    use exert::unsafe_ffi::{
+        OP_CHECK, OP_CLEAR, OP_LOAD, OP_PROBE, OP_RESUME, OP_STEP, alloc, dealloc, exert_call,
+    };
+
+    fn call_raw(op: u32, bytes: &[u8]) -> Value {
+        let in_ptr = alloc(bytes.len());
+        if !bytes.is_empty() {
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), in_ptr, bytes.len()) };
+        }
+        let mut out_len = 0usize;
+        let out_ptr = unsafe { exert_call(op, in_ptr, bytes.len(), &mut out_len) };
+        if !bytes.is_empty() {
+            unsafe { dealloc(in_ptr, bytes.len()) };
+        }
+        let val: Value =
+            serde_json::from_slice(unsafe { std::slice::from_raw_parts(out_ptr, out_len) })
+                .expect("json");
+        unsafe { dealloc(out_ptr, out_len) };
+        val
+    }
+
+    let _ = call_raw(OP_CLEAR, b"");
+    assert_eq!(
+        call_raw(OP_LOAD, &[0xff, 0xfe])["errors"][0]["code"],
+        "E_FFI_UTF8"
+    );
+    assert_eq!(
+        call_raw(OP_LOAD, b"not-json")["errors"][0]["code"],
+        "E_SCHEMA_JSON"
+    );
+    assert_eq!(call_raw(OP_CHECK, b"{}")["errors"][0]["code"], "E_NO_CANON");
+    assert_eq!(
+        call_raw(OP_PROBE, br#"{"state":"a"}"#)["errors"][0]["code"],
+        "E_NO_CANON"
+    );
+    assert_eq!(
+        call_raw(OP_STEP, br#"{"state":"a","event":"e"}"#)["errors"][0]["code"],
+        "E_NO_CANON"
+    );
+    assert_eq!(
+        call_raw(OP_RESUME, br#"{"id":"x","envelope":{"data":true}}"#)["errors"][0]["code"],
+        "E_NO_SESSION"
+    );
+
+    assert!(call_raw(OP_LOAD, br#"{"kind":"gate","id":"g","op":"ok"}"#)["data"].is_object());
+    assert_eq!(
+        call_raw(OP_CHECK, b"bad")["errors"][0]["code"],
+        "E_FFI_JSON"
+    );
+    assert_eq!(
+        call_raw(OP_CHECK, br#"{"filters":["BAD"]}"#)["errors"][0]["code"],
+        "E_BAD_FILTER"
+    );
+    assert_eq!(
+        call_raw(OP_PROBE, b"bad")["errors"][0]["code"],
+        "E_FFI_JSON"
+    );
+    assert_eq!(call_raw(OP_STEP, b"bad")["errors"][0]["code"], "E_FFI_JSON");
+    let _ = call_raw(OP_CHECK, b"");
+    assert_eq!(
+        call_raw(OP_RESUME, b"bad")["errors"][0]["code"],
+        "E_FFI_JSON"
+    );
+    let _ = call_raw(OP_CLEAR, b"");
 }

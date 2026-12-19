@@ -1,11 +1,11 @@
 [package]
 name = "exert"
-version = "0.5.2"
+version = "0.6.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/gunawanwijaya/exert"
-description = "Deterministic DAG rule engine, two-phase FSA orchestrator, and MCP gateway"
-include = ["/src/**", "/schemas/**", "/Cargo.toml", "/LICENSE", "/README.md"]
+description = "Deterministic DAG rule engine, two-phase FSA orchestrator, OTLP tee, and MCP gateway"
+include = ["/src/**", "/schemas/**", "/assets/**", "/Cargo.toml", "/LICENSE", "/README.md"]
 
 [lib]
 name = "exert"
@@ -18,18 +18,22 @@ path = "src/main.rs"
 required-features = ["cli"]
 
 [features]
-default = ["std", "cmd", "cli", "mcp", "conv"]
-lite = []
+default = ["std", "cmd", "cli", "mcp", "conv", "otel"]
+otel-core = []
+lite = ["dep:serde", "dep:serde_json"]
+rbac = ["lite"]
+query = ["lite"]
 std = ["lite", "serde/std", "serde_json/std"]
+otel = ["std", "otel-core"]
 ffi = ["std"]
 cmd = ["std"]
 cli = ["std", "cmd"]
-mcp = ["std", "cmd", "dep:argon2", "dep:hmac", "dep:sha2"]
+mcp = ["std", "cmd", "rbac", "query", "otel", "dep:argon2", "dep:hmac", "dep:sha2"]
 conv = ["lite", "dep:roxmltree"]
 
 [dependencies]
-serde = { version = "1.0", default-features = false, features = ["derive", "alloc"] }
-serde_json = { version = "1.0", default-features = false, features = ["alloc"] }
+serde = { version = "1.0", default-features = false, features = ["derive", "alloc"], optional = true }
+serde_json = { version = "1.0", default-features = false, features = ["alloc"], optional = true }
 roxmltree = { version = "0.21", default-features = false, optional = true }
 argon2 = { version = "0.5", features = ["std"], optional = true }
 hmac = { version = "0.12", optional = true }

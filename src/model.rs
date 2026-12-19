@@ -1,5 +1,6 @@
-//! Core data types for `.exert.jsonl` records, Sans-I/O calls, and `{ data }` XOR `{ errors }` envelopes.
+//! Core data types for `.exert.jsonl` records, Sans-I/O calls, tags, and `{ data }` XOR `{ errors }` envelopes.
 
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
@@ -8,6 +9,51 @@ use serde_json::Value;
 fn default_true() -> bool {
     true
 }
+
+/// Policy applied when a demanded `gate` or `tool` has `"enabled": false`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnDisabled {
+    /// Fail closed with `E_NODE_DISABLED` whenever this node is demanded (default).
+    #[default]
+    Reject,
+    /// Auto-pass without executing and record the node ID in `waived`.
+    Pass,
+}
+
+impl OnDisabled {
+    /// Returns `true` for the default `Reject` policy (used to omit default fields on serialize).
+    pub fn is_reject(&self) -> bool {
+        matches!(self, Self::Reject)
+    }
+}
+
+/// Four-state resolution status for an executable node ID inside a compiled canon.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeStatus {
+    /// ID is not declared in the canon (always fails closed with `E_UNKNOWN_NODE`).
+    Undefined = 0,
+    /// Declared with `"enabled": true` (executes normally).
+    Enabled = 1,
+    /// Declared with `"enabled": false` and `"on_disabled": "reject"` (fails closed when demanded).
+    DisabledReject = 2,
+    /// Declared with `"enabled": false` and `"on_disabled": "pass"` (waived when demanded).
+    DisabledPass = 3,
+}
+
+/// Tag value encoding structural cardinality: scalar string = mutex category, array = composite set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TagValue {
+    /// Mutually exclusive category value (`1-of-N`).
+    Scalar(String),
+    /// Overlapping composite set membership (`1..N`).
+    Set(Vec<String>),
+}
+
+/// Row-level lowercase tag map (`{ "speed": "fast", "stack": ["rust", "web"] }`).
+pub type TagMap = BTreeMap<String, TagValue>;
 
 /// Tagged `.exert.jsonl` record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -28,6 +74,23 @@ pub enum Record {
         #[serde(skip_serializing_if = "Option::is_none")]
         session_env: Option<String>,
     },
+    /// Optional explicit FSA state declaration acting as a runtime circuit-breaker when `enabled: false`.
+    State {
+        /// Globally unique state identifier.
+        id: String,
+        /// Whether transitions entering or leaving this state are allowed (`true` by default).
+        #[serde(default = "default_true")]
+        enabled: bool,
+        /// Explicit opt-in to override an earlier state record with the same `id`.
+        #[serde(rename = "override", default)]
+        r#override: bool,
+        /// Optional lowercase tag map.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        tags: TagMap,
+        /// Optional human/agent description.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        desc: Option<String>,
+    },
     /// Runtime input binding slot supplied via `-d`, `stdin`, or host API.
     Fact {
         /// Globally unique record identifier.
@@ -41,6 +104,9 @@ pub enum Record {
         /// Optional default JSON value used when caller omits this fact.
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<Value>,
+        /// Optional lowercase tag map.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        tags: TagMap,
         /// Optional human/agent description.
         #[serde(skip_serializing_if = "Option::is_none")]
         desc: Option<String>,
@@ -52,6 +118,9 @@ pub enum Record {
         /// Whether this tool is active.
         #[serde(default = "default_true")]
         enabled: bool,
+        /// Policy when `enabled: false` (`"reject"` default, or `"pass"` explicit waiver).
+        #[serde(default, skip_serializing_if = "OnDisabled::is_reject")]
+        on_disabled: OnDisabled,
         /// Explicit opt-in to override an earlier record with the same `id`.
         #[serde(rename = "override", default)]
         r#override: bool,
@@ -67,9 +136,18 @@ pub enum Record {
         /// Optional `$id` reference serialized to subprocess `stdin`.
         #[serde(skip_serializing_if = "Option::is_none")]
         stdin: Option<String>,
+        /// Optional subprocess environment bindings (whole-token `$id.path` or literal values).
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        env: BTreeMap<String, String>,
+        /// Optional ordering-only prerequisite tool/gate IDs for deterministic parallel waves.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        needs: Vec<String>,
         /// Optional execution timeout in milliseconds.
         #[serde(skip_serializing_if = "Option::is_none")]
         timeout_ms: Option<u64>,
+        /// Optional lowercase tag map.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        tags: TagMap,
         /// Optional human/agent description.
         #[serde(skip_serializing_if = "Option::is_none")]
         desc: Option<String>,
@@ -81,6 +159,9 @@ pub enum Record {
         /// Whether this gate is active.
         #[serde(default = "default_true")]
         enabled: bool,
+        /// Policy when `enabled: false` (`"reject"` default, or `"pass"` explicit waiver).
+        #[serde(default, skip_serializing_if = "OnDisabled::is_reject")]
+        on_disabled: OnDisabled,
         /// Explicit opt-in to override an earlier record with the same `id`.
         #[serde(rename = "override", default)]
         r#override: bool,
@@ -96,12 +177,18 @@ pub enum Record {
         /// Optional `$id` reference serialized to subprocess `stdin`.
         #[serde(skip_serializing_if = "Option::is_none")]
         stdin: Option<String>,
+        /// Optional subprocess environment bindings (whole-token `$id.path` or literal values).
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        env: BTreeMap<String, String>,
+        /// Optional ordering-only prerequisite tool/gate IDs for deterministic parallel waves.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        needs: Vec<String>,
         /// Optional execution timeout in milliseconds.
         #[serde(skip_serializing_if = "Option::is_none")]
         timeout_ms: Option<u64>,
-        /// When `true`, enforced globally on bare `exert` checks and every FSA edge.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        global: Option<bool>,
+        /// Optional lowercase tag map.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        tags: TagMap,
         /// Optional human/agent description.
         #[serde(skip_serializing_if = "Option::is_none")]
         desc: Option<String>,
@@ -134,6 +221,9 @@ pub enum Record {
         /// Optional compensating target state if a Phase-2 effect fails.
         #[serde(skip_serializing_if = "Option::is_none")]
         fault_to: Option<String>,
+        /// Optional lowercase tag map.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        tags: TagMap,
         /// Optional human/agent description.
         #[serde(skip_serializing_if = "Option::is_none")]
         desc: Option<String>,
@@ -152,6 +242,9 @@ pub enum Record {
         cmd: Vec<String>,
         /// Allowed tool name patterns (`*`, exact, or `prefix*`).
         allow: Vec<String>,
+        /// Optional lowercase tag map.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        tags: TagMap,
         /// Optional human/agent description.
         #[serde(skip_serializing_if = "Option::is_none")]
         desc: Option<String>,
@@ -173,6 +266,9 @@ pub enum Record {
         /// Optional ISO-8601 date stamp.
         #[serde(skip_serializing_if = "Option::is_none")]
         ts: Option<String>,
+        /// Optional lowercase tag map.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        tags: TagMap,
     },
     /// Declarative role-based permission list.
     Acl {
@@ -184,9 +280,12 @@ pub enum Record {
         /// Explicit opt-in to override an earlier record with the same `id`.
         #[serde(rename = "override", default)]
         r#override: bool,
-        /// Allowed action patterns (`*`, `admin:*`, `step:state:event`, etc.).
+        /// Allowed action patterns (`*`, `admin:*`, `mcp:call:exert_*`, `step:state:event`, etc.).
         #[serde(default)]
         allow: Vec<String>,
+        /// Optional lowercase tag map.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        tags: TagMap,
         /// Optional human/agent description.
         #[serde(skip_serializing_if = "Option::is_none")]
         desc: Option<String>,
@@ -210,6 +309,9 @@ pub enum Record {
         /// Explicit env var key holding the 64-char hex SHA-256 token digest (mutually exclusive with `kdf_env`).
         #[serde(skip_serializing_if = "Option::is_none")]
         token_env: Option<String>,
+        /// Optional lowercase tag map.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        tags: TagMap,
         /// Optional human/agent description.
         #[serde(skip_serializing_if = "Option::is_none")]
         desc: Option<String>,
@@ -226,6 +328,9 @@ pub enum Handler {
         argv: Vec<String>,
         /// Working directory resolved from the defining file's `meta.root`.
         cwd: String,
+        /// Resolved process environment bindings.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        env: BTreeMap<String, String>,
     },
     /// Host-bound native, FFI, or WASM operation.
     Op {
@@ -311,7 +416,7 @@ impl Envelope {
     }
 }
 
-/// Step output yielded by the pausable Sans-I/O [`crate::Session`] coroutine.
+/// Step output yielded by the single-call Sans-I/O [`crate::Session::next_action`] coroutine.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum StepOut {
@@ -319,6 +424,22 @@ pub enum StepOut {
     Call {
         /// Call specification to execute.
         call: CallReq,
+    },
+    /// Evaluation finished with a terminal `{ data }` XOR `{ errors }` envelope.
+    Done {
+        /// Final result envelope.
+        result: Envelope,
+    },
+}
+
+/// Parallel wave output yielded by [`crate::Session::next_ready_batch`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum BatchOut {
+    /// Engine yields one or more independent ready calls that may execute concurrently.
+    Calls {
+        /// Independent ready call specifications for the current DAG wave.
+        calls: Vec<CallReq>,
     },
     /// Evaluation finished with a terminal `{ data }` XOR `{ errors }` envelope.
     Done {

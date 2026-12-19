@@ -1,22 +1,19 @@
-{"$schema":"./schemas/exert.v1.json","kind":"meta","root":"."}
-{"kind":"fact","id":"cfg_dirs","default":{"bundle":"target/.cache/exert/bundle","frag":"target/.cache/exert/fragments"},"desc":"Cache directories for release bundles and living-doc fragments"}
-{"kind":"fact","id":"cfg_cov","default":{"core_lines":90.0,"total_lines":80.0,"total_funcs":80.0},"desc":"Minimum coverage thresholds (%) for Sans-I/O core and overall crate"}
-{"kind":"fact","id":"cfg_def_sources","default":["src/**/*.rs"],"desc":"Public Rust source files indexed into doc-definitions-exert.md"}
-{"kind":"fact","id":"cfg_budgets","default":["exert-cli|`exert` (release CLI)|target/release/exert|exert|2000000","exert-wasm|`exert.wasm` (`wasm32` `ffi`)|target/wasm32-unknown-unknown/release/exert.wasm|exert.wasm|350000"],"desc":"Artifact raw size budgets (name|label|src|out|max_bytes)"}
-{"kind":"tool","id":"x03.size","cmd":["target/.cache/exert/bin/tool","size","--bundle-dir","$cfg_dirs.bundle","--frag-dir","$cfg_dirs.frag","--budgets","...$cfg_budgets"],"desc":"Build release/wasm/web artifacts and enforce raw size budgets"}
-{"kind":"tool","id":"x04.cov","cmd":["target/.cache/exert/bin/tool","cov","--core-lines","$cfg_cov.core_lines","--total-lines","$cfg_cov.total_lines","--total-funcs","$cfg_cov.total_funcs"],"desc":"Verify llvm-cov line and function coverage floors"}
-{"kind":"gate","id":"x01.deps_and_unsafe","cmd":["sh","-c","rustc --edition 2024 -O --crate-name exert_tool .exert.rs -o target/.cache/exert/bin/tool && target/.cache/exert/bin/tool x01"],"desc":"Enforce lite 2-dep ceiling, no_std build, and unsafe quarantine to src/unsafe_*.rs"}
-{"kind":"gate","id":"x02.sans_io_purity","cmd":["target/.cache/exert/bin/tool","x02"],"desc":"Forbid std::fs/net/process/env inside lite core modules"}
-{"kind":"gate","id":"x04.unit_and_bench","cmd":["cargo","test","--all-features","--quiet"],"desc":"Run core unit tests and generate bench-exert-core.md fragment"}
-{"kind":"gate","id":"x05.fmt_clippy_doc","cmd":["target/.cache/exert/bin/tool","x05"],"desc":"Enforce LF line endings, cargo fmt, clippy -D warnings, and rustdoc -D warnings"}
-{"kind":"gate","id":"x05.web_lint_tsc","cmd":["sh","-c","if [ -d web/node_modules ]; then npm --prefix web run lint && npm --prefix web run typecheck && npm --prefix web test && npm --prefix web run bench; fi"],"desc":"Run Biome lint and TypeScript checkJs on web/ when node_modules is installed"}
-{"kind":"gate","id":"x07.clean_root","cmd":["target/.cache/exert/bin/tool","x07"],"desc":"Keep all ephemeral caches inside target/.cache/exert/"}
-{"kind":"gate","id":"x08.living_docs","cmd":["target/.cache/exert/bin/tool","sync","--frag-dir","$cfg_dirs.frag","--sources","...$cfg_def_sources"],"desc":"Verify README.md and QUALITY.md markers match target/.cache/exert/fragments/*.md"}
-{"kind":"decision","id":"adr.001","title":"Single-crate v0.5.0 Sans-I/O architecture","reason":"Replace dual crates and built-in regex/CSV DSLs with a single serde+serde_json DAG/FSA core and external cmd/op handlers","ts":"2026-12-15"}
-{"kind":"edge","id":"edge.fast_verify","from":"dev","on":"fast_verify","to":"checked","gates":[]}
-{"kind":"edge","id":"edge.pre_commit","from":"dev","on":"pre_commit","to":"verified","gates":["x04.unit_and_bench"]}
-{"kind":"acl","id":"role.admin","allow":["admin:*","mcp:*"]}
-{"kind":"acl","id":"role.agent","allow":["mcp:rpc","mcp:sse","mcp:session"]}
-{"kind":"acl","id":"role.viewer","allow":["admin:read"]}
-{"kind":"actor","id":"actor.maintainer","roles":["role.admin"],"kdf_env":"EXERT_ADMIN_KDF","enabled":false}
-{"kind":"actor","id":"actor.mcp_agent","roles":["role.agent"],"token_env":"EXERT_MCP_TOKEN_SHA256","enabled":false}
+{"kind":"meta","$schema":"./schemas/exert.v1.json","root":".","initial":"dev"}
+{"kind":"fact","id":"cfg_dirs","default":{"cache":"target/.cache/exert","bin":"target/.cache/exert/bin","bundle":"target/.cache/exert/bundle","frags":"target/.cache/exert/fragments","tmp":"target/.cache/exert/tmp"},"desc":"Hermetic cache directory layout"}
+{"kind":"fact","id":"cfg_budgets","default":{"cli_bytes":2000000,"wasm_bytes":450000,"admin_bytes":262144,"lite_max_deps":2,"min_line_cov":85.0,"min_fn_cov":85.0},"desc":"Hard size, dependency, and coverage ceilings"}
+{"kind":"fact","id":"cfg_files","default":{"readme":"README.md","quality":"QUALITY.md","openapi":"schemas/openapi.admin.json"},"desc":"Living documentation and contract paths"}
+{"kind":"gate","id":"x01.deps_and_unsafe","tags":{"speed":"fast","stack":["rust"]},"cmd":["sh","-c","mkdir -p target/.cache/exert/bin && rustc --edition 2024 --crate-name exert_tool -O .exert.rs -o target/.cache/exert/bin/tool && target/.cache/exert/bin/tool x01"],"desc":"Verify 2-dep lite ceiling, zero-dep otel-core, and unsafe quarantine"}
+{"kind":"gate","id":"x02.sans_io_purity","tags":{"speed":"fast","stack":["rust"]},"needs":["x01.deps_and_unsafe"],"cmd":["target/.cache/exert/bin/tool","x02"],"desc":"Forbid std::fs/net/process/env in pure Sans-I/O modules"}
+{"kind":"gate","id":"x04.unit_and_bench","tags":{"speed":"fast","stack":["rust"]},"cmd":["cargo","test","--all-features","--quiet"],"desc":"Run full Rust unit, fuzz, concurrency load, and core benchmark suite"}
+{"kind":"gate","id":"x04.web_unit_bench","tags":{"speed":"fast","stack":["web"]},"cmd":["sh","-c","npm --prefix web run test && npm --prefix web run bench"],"desc":"Run Web unit, fuzz, and lmnop/davis/da/topology performance suites"}
+{"kind":"gate","id":"x05.fmt_clippy_doc","tags":{"speed":"fast","stack":["rust"]},"needs":["x01.deps_and_unsafe"],"cmd":["target/.cache/exert/bin/tool","x05"],"desc":"Enforce LF endings, cargo fmt, clippy -D warnings, and rustdoc"}
+{"kind":"gate","id":"x05.web_lint_tsc","tags":{"speed":"fast","stack":["web"]},"cmd":["sh","-c","npm --prefix web run lint && npm --prefix web run typecheck"],"desc":"Biome --error-on-warnings and strict tsc check across web/admin"}
+{"kind":"gate","id":"x07.clean_root","tags":{"speed":"fast","stack":["rust","web"]},"needs":["x01.deps_and_unsafe"],"cmd":["target/.cache/exert/bin/tool","x07"],"desc":"Forbid root clutter, retired files, and blank lines in .exert.jsonl"}
+{"kind":"gate","id":"x08.living_docs","tags":{"speed":"fast","stack":["rust","web"]},"needs":["x01.deps_and_unsafe"],"cmd":["target/.cache/exert/bin/tool","x08"],"desc":"Verify living documentation fragments and OpenAPI 3.1.0 contract"}
+{"kind":"tool","id":"x03.size","tags":{"speed":"slow","stack":["rust","web"]},"needs":["x01.deps_and_unsafe"],"cmd":["target/.cache/exert/bin/tool","size"],"desc":"Build CLI, wasm32, and admin.min.html and verify byte budgets"}
+{"kind":"tool","id":"x04.cov","tags":{"speed":"slow","stack":["rust"]},"needs":["x01.deps_and_unsafe"],"cmd":["target/.cache/exert/bin/tool","cov"],"desc":"Run cargo llvm-cov and enforce >= 85% coverage floors"}
+{"kind":"tool","id":"x04.web_cdp","tags":{"speed":"slow","stack":["web"]},"needs":["x01.deps_and_unsafe"],"cmd":["npm","--prefix","web","run","cdp"],"desc":"Run fail-closed headless Chromium CDP workbench verification"}
+{"kind":"edge","id":"edge.fast_verify","from":"dev","on":"fast_verify","to":"verified","priority":10,"gates":["x01.deps_and_unsafe","x02.sans_io_purity","x05.fmt_clippy_doc","x05.web_lint_tsc","x07.clean_root"],"desc":"Fast local inner-loop verification"}
+{"kind":"edge","id":"edge.pre_commit","from":"dev","on":"pre_commit","to":"ready","priority":10,"gates":["x01.deps_and_unsafe","x02.sans_io_purity","x04.unit_and_bench","x04.web_unit_bench","x05.fmt_clippy_doc","x05.web_lint_tsc","x07.clean_root"],"desc":"Full pre-commit Rust + Web gate ladder"}
+{"kind":"decision","id":"adr.001","title":"Single crate with detached #![no_std] features","reason":"Keep lite, rbac, query, conv, and zero-dep otel-core independently consumable by wasm32 / Cloudflare Workers while shipping one exert crate.","ts":"2026-12-19","tags":{"scope":"arch"}}
+{"kind":"decision","id":"adr.002","title":"NodeFlags(u8) + SmallBitSet tags & compiled ACLs","reason":"Keep closed VM controls explicit (enabled, on_disabled, state circuit-breakers) while interning open lowercase tags and RBAC permissions into SmallBitSet for O(1) bit checks.","ts":"2026-12-19","tags":{"scope":"arch"}}

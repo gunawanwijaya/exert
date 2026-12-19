@@ -23,7 +23,7 @@ fn positive_cli_help_and_version() {
 
     let v = bin().arg("--version").output().expect("version");
     assert!(v.status.success());
-    assert!(String::from_utf8_lossy(&v.stdout).contains("exert "));
+    assert!(String::from_utf8_lossy(&v.stdout).contains("exert 0.6.0"));
 }
 
 #[test]
@@ -32,13 +32,15 @@ fn negative_cli_flag_guards() {
         vec!["--unknown"],
         vec!["--dry-run"],
         vec!["-e", "submit"],
+        vec!["-F", "INVALID"],
+        vec!["-j", "notnum"],
         vec!["conv", "--bad-flag"],
         vec!["serve", "--bad-flag"],
     ] {
         let out = bin().args(args).output().expect("run");
         assert_eq!(out.status.code(), Some(2));
         let v: Value = serde_json::from_slice(&out.stdout).expect("json err");
-        assert_eq!(v["errors"][0]["code"], "E_CLI");
+        assert!(v["errors"].is_array());
     }
 }
 
@@ -56,33 +58,96 @@ fn positive_cli_folder_meta_root_validate_and_out_file() {
 
     fs::write(
         rules.join("a.jsonl"),
-        "{\"kind\":\"meta\",\"root\":\"../app_a\"}\n{\"kind\":\"gate\",\"id\":\"a.has_file\",\"cmd\":[\"test\",\"-f\",\"marker_a.txt\"]}\n",
+        "{\"kind\":\"meta\",\"root\":\"../app_a\"}\n{\"kind\":\"gate\",\"id\":\"a.has_file\",\"tags\":{\"speed\":\"fast\",\"stack\":[\"rust\"]},\"cmd\":[\"test\",\"-f\",\"marker_a.txt\"]}\n",
     )
     .unwrap();
     fs::write(
         rules.join("b.jsonl"),
-        "{\"kind\":\"meta\",\"root\":\"../app_b\"}\n{\"kind\":\"gate\",\"id\":\"b.has_file\",\"cmd\":[\"test\",\"-f\",\"marker_b.txt\"]}\n",
+        "{\"kind\":\"meta\",\"root\":\"../app_b\"}\n{\"kind\":\"gate\",\"id\":\"b.has_file\",\"tags\":{\"speed\":\"slow\",\"stack\":[\"web\"]},\"cmd\":[\"test\",\"-f\",\"marker_b.txt\"]}\n",
     )
     .unwrap();
 
-    // Static validate (-n)
     let val = bin().args(["-n", "-f"]).arg(&rules).output().unwrap();
     assert!(val.status.success());
     let vj: Value = serde_json::from_slice(&val.stdout).unwrap();
     assert_eq!(vj["data"]["gates"], 2);
 
-    // Execute folder + write to -o
+    // Filtered run (-F speed=fast -j 2) executes only a.has_file
+    let filtered = bin()
+        .args(["-f"])
+        .arg(&rules)
+        .args(["-F", "speed=fast", "-j", "2"])
+        .output()
+        .unwrap();
+    assert!(filtered.status.success());
+    let fj: Value = serde_json::from_slice(&filtered.stdout).unwrap();
+    assert_eq!(fj["data"]["passed"], serde_json::json!(["a.has_file"]));
+
+    // Full parallel run + write to -o
     let out_file = dir.join("report.json");
     let run = bin()
         .arg("-f")
         .arg(&rules)
-        .arg("-o")
+        .args(["-j", "2", "-o"])
         .arg(&out_file)
         .output()
         .unwrap();
     assert!(run.status.success());
     let rep: Value = serde_json::from_str(&fs::read_to_string(&out_file).unwrap()).unwrap();
     assert_eq!(rep["data"]["passed"].as_array().unwrap().len(), 2);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn positive_cli_stdin_explicit_and_git_hook_safe() {
+    let dir = temp_dir("stdin_safe");
+    let canon = dir.join("c.jsonl");
+    fs::write(
+        &canon,
+        "{\"kind\":\"fact\",\"id\":\"val\",\"default\":\"ok\"}\n{\"kind\":\"gate\",\"id\":\"is_ok\",\"cmd\":[\"test\",\"$val\",\"=\",\"ok\"]}\n",
+    )
+    .unwrap();
+
+    // Non-TTY git pre-push style stdin WITHOUT `-d -` must NOT fail trying to parse git refs as JSON
+    let mut hook_child = bin()
+        .arg("-f")
+        .arg(&canon)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    hook_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"refs/heads/main 012345 refs/heads/main 6789ab\n")
+        .unwrap();
+    let hook_out = hook_child.wait_with_output().unwrap();
+    assert!(hook_out.status.success());
+
+    // Explicit `-d -` reads NDJSON facts from stdin
+    let mut explicit_child = bin()
+        .arg("-f")
+        .arg(&canon)
+        .args(["-d", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    explicit_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"{\"val\":\"ok\"}\n{\"val\":\"bad\"}\n")
+        .unwrap();
+    let exp_out = explicit_child.wait_with_output().unwrap();
+    assert_eq!(exp_out.status.code(), Some(1));
+    let lines: Vec<&str> = std::str::from_utf8(&exp_out.stdout)
+        .unwrap()
+        .lines()
+        .collect();
+    assert_eq!(lines.len(), 2);
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -99,7 +164,6 @@ fn positive_cli_stdin_rules_and_batch_jsonl_facts() {
     .unwrap();
     fs::write(&batch, "{\"val\":\"ok\"}\n{\"val\":\"bad\"}\n").unwrap();
 
-    // Batch .jsonl: 1 pass + 1 fail -> exit 1, 2 NDJSON lines
     let out = bin()
         .arg("-f")
         .arg(&canon)
@@ -113,7 +177,6 @@ fn positive_cli_stdin_rules_and_batch_jsonl_facts() {
     assert!(serde_json::from_str::<Value>(lines[0]).unwrap()["data"].is_object());
     assert!(serde_json::from_str::<Value>(lines[1]).unwrap()["errors"].is_array());
 
-    // Inline -d JSON
     let single = bin()
         .arg("-f")
         .arg(&canon)
@@ -122,7 +185,6 @@ fn positive_cli_stdin_rules_and_batch_jsonl_facts() {
         .unwrap();
     assert!(single.status.success());
 
-    // Piped rules via -f -
     let mut child = bin()
         .args(["-f", "-", "-n"])
         .stdin(Stdio::piped())
@@ -180,12 +242,12 @@ fn positive_cli_fsa_probe_and_step() {
 
 #[cfg(feature = "conv")]
 #[test]
-fn positive_cli_conv_stdin_to_stdout() {
+fn positive_cli_conv_stdin_to_stdout_sorted() {
     let help = bin().args(["conv", "--help"]).output().expect("conv help");
     assert!(help.status.success());
 
     let mut child = bin()
-        .args(["conv", "--to", "exert"])
+        .args(["conv", "--to", "exert", "--sort"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

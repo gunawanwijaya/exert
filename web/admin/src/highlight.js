@@ -1,35 +1,24 @@
 // @ts-check
-import { lmn } from "lmnop/dom";
-
-/**
- * Composable `do` helper for `lmn(target, { do: on("click", fn, { signal }) })`
- * or multi-event maps `on({ input: fnA, blur: fnB }, { signal })`.
- * @param {string | Record<string, (ev: any) => void>} typeOrMap
- * @param {((ev: any) => void) | AddEventListenerOptions} [handlerOrOpts]
- * @param {AddEventListenerOptions} [opts]
- * @returns {(el: any) => void}
- */
-export function on(typeOrMap, handlerOrOpts, opts) {
-  return (el) => {
-    if (typeof typeOrMap === "string") {
-      if (typeof handlerOrOpts === "function") {
-        el.addEventListener(typeOrMap, handlerOrOpts, opts);
-      }
-      return;
-    }
-    const mapOpts = typeof handlerOrOpts === "object" ? handlerOrOpts : undefined;
-    for (const [ev, fn] of Object.entries(typeOrMap)) {
-      el.addEventListener(ev, fn, mapOpts);
-    }
-  };
-}
+import { lmn } from "lmnop/lmn";
 
 const JSON_TOKEN_RE =
-  /("(?:\\u[0-9a-fA-F]{4}|\\[^u]|[^\\"])*"(?:\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)/g;
+  /("(?:\\u[0-9a-fA-F]{4}|\\[^u]|[^\\"])*"(?:\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|[{}[\]]|[:,])/g;
 
-const KNOWN_KINDS = new Set(["meta", "fact", "tool", "gate", "edge", "acl", "actor", "decision"]);
+export const KNOWN_KINDS = new Set([
+  "meta",
+  "state",
+  "fact",
+  "tool",
+  "gate",
+  "edge",
+  "upstream",
+  "acl",
+  "actor",
+  "decision",
+]);
 
 const ENV_KEY_RE = /^[A-Z_][A-Z0-9_]*$/;
+const TAG_SLUG_RE = /^[a-z][a-z0-9_-]*$/;
 
 /**
  * Format 1-based line number dynamically padded to totalLines width.
@@ -79,45 +68,63 @@ export function highlightJson(text, squiggles = []) {
     );
   };
 
+  /** @param {number} from @param {number} to */
+  const pushGap = (from, to) => {
+    if (to <= from) return;
+    const sq = findSquiggle(from, to);
+    if (!sq) {
+      frag.appendChild(document.createTextNode(text.slice(from, to)));
+      return;
+    }
+    const s = Math.max(from, sq.start);
+    const e = Math.min(to, sq.end);
+    if (s > from) frag.appendChild(document.createTextNode(text.slice(from, s)));
+    pushSegment(s, e, null);
+    if (e < to) frag.appendChild(document.createTextNode(text.slice(e, to)));
+  };
+
   let last = 0;
+  let expectKindVal = false;
   for (const m of text.matchAll(JSON_TOKEN_RE)) {
     const idx = m.index ?? 0;
-    if (idx > last) {
-      const gapSq = findSquiggle(last, idx);
-      if (gapSq) {
-        const s = Math.max(last, gapSq.start);
-        const e = Math.min(idx, gapSq.end);
-        if (s > last) frag.appendChild(document.createTextNode(text.slice(last, s)));
-        pushSegment(s, e, null);
-        if (e < idx) frag.appendChild(document.createTextNode(text.slice(e, idx)));
-      } else {
-        frag.appendChild(document.createTextNode(text.slice(last, idx)));
-      }
-    }
+    pushGap(last, idx);
     const tok = m[0];
-    let cls = "j-num";
-    if (tok.startsWith('"')) {
-      cls = tok.endsWith(":") ? "j-key" : "j-str";
-    } else if (tok === "true" || tok === "false") {
-      cls = "j-bool";
-    } else if (tok === "null") {
-      cls = "j-null";
+    if (tok.startsWith('"') && tok.endsWith(":")) {
+      const colonPos = tok.lastIndexOf(":");
+      const keyEnd = idx + colonPos;
+      const keyRaw = tok.slice(0, colonPos).trim();
+      pushSegment(idx, keyEnd, "j-key");
+      pushSegment(keyEnd, idx + tok.length, "j-punct");
+      expectKindVal = keyRaw === '"kind"';
+    } else if (tok.startsWith('"')) {
+      let cls = "j-str";
+      if (expectKindVal) {
+        const unquoted = tok.slice(1, -1);
+        if (KNOWN_KINDS.has(unquoted)) {
+          cls = `j-kind kind-${unquoted}`;
+        }
+        expectKindVal = false;
+      }
+      pushSegment(idx, idx + tok.length, cls);
+    } else if (tok === "{" || tok === "}" || tok === "[" || tok === "]") {
+      expectKindVal = false;
+      pushSegment(idx, idx + tok.length, "j-brace");
+    } else if (tok === ":" || tok === ",") {
+      if (tok === ",") expectKindVal = false;
+      pushSegment(idx, idx + tok.length, "j-punct");
+    } else {
+      expectKindVal = false;
+      let cls = "j-num";
+      if (tok === "true" || tok === "false") {
+        cls = "j-bool";
+      } else if (tok === "null") {
+        cls = "j-null";
+      }
+      pushSegment(idx, idx + tok.length, cls);
     }
-    pushSegment(idx, idx + tok.length, cls);
     last = idx + tok.length;
   }
-  if (last < text.length) {
-    const tailSq = findSquiggle(last, text.length);
-    if (tailSq) {
-      const s = Math.max(last, tailSq.start);
-      const e = Math.min(text.length, tailSq.end);
-      if (s > last) frag.appendChild(document.createTextNode(text.slice(last, s)));
-      pushSegment(s, e, null);
-      if (e < text.length) frag.appendChild(document.createTextNode(text.slice(e)));
-    } else {
-      frag.appendChild(document.createTextNode(text.slice(last)));
-    }
-  }
+  pushGap(last, text.length);
   return frag;
 }
 
@@ -173,15 +180,107 @@ function syntaxErrorSpan(line, err) {
 }
 
 /**
- * Validate raw JSONL and return precise token-level squiggle spans.
- * Forbids empty lines anywhere except a single trailing EOF newline.
+ * Validate row-level `tags` map for lowercase slugs and canon-wide mutex vs set consistency.
+ * @param {string} line
+ * @param {number} lineIndex
+ * @param {unknown} tagsVal
+ * @param {Map<string, { mode: "mutex" | "set", line: number }>} axisModes
+ * @param {Array<{ lineIndex: number, start: number, end: number, message: string }>} diags
+ */
+function validateTagsField(line, lineIndex, tagsVal, axisModes, diags) {
+  if (tagsVal === undefined) return;
+  if (typeof tagsVal !== "object" || tagsVal === null || Array.isArray(tagsVal)) {
+    const sp = findFieldSpan(line, "tags", "value");
+    diags.push({
+      lineIndex,
+      ...sp,
+      message: "'tags' must be a JSON object of slug -> string|string[]",
+    });
+    return;
+  }
+  for (const [key, val] of Object.entries(tagsVal)) {
+    if (!TAG_SLUG_RE.test(key)) {
+      const sp = findFieldSpan(line, key, "key");
+      diags.push({
+        lineIndex,
+        ...sp,
+        message: `tag key '${key}' must match ^[a-z][a-z0-9_-]*$`,
+      });
+      continue;
+    }
+    const mode = typeof val === "string" ? "mutex" : Array.isArray(val) ? "set" : null;
+    if (!mode) {
+      const sp = findFieldSpan(line, key, "value");
+      diags.push({
+        lineIndex,
+        ...sp,
+        message: `tag '${key}' value must be a lowercase string or non-empty string[]`,
+      });
+      continue;
+    }
+    const prev = axisModes.get(key);
+    if (prev && prev.mode !== mode) {
+      const sp = findFieldSpan(line, key, "value");
+      diags.push({
+        lineIndex,
+        ...sp,
+        message: `tag '${key}' uses ${mode} here but was declared as ${prev.mode} on line ${prev.line}`,
+      });
+      continue;
+    }
+    if (!prev) axisModes.set(key, { mode, line: lineIndex + 1 });
+
+    if (mode === "mutex") {
+      if (!TAG_SLUG_RE.test(/** @type {string} */ (val))) {
+        const sp = findFieldSpan(line, key, "value");
+        diags.push({
+          lineIndex,
+          ...sp,
+          message: `tag '${key}' value '${val}' must match ^[a-z][a-z0-9_-]*$`,
+        });
+      }
+    } else {
+      const arr = /** @type {unknown[]} */ (val);
+      if (arr.length === 0) {
+        const sp = findFieldSpan(line, key, "value");
+        diags.push({ lineIndex, ...sp, message: `tag set '${key}' must be non-empty` });
+      }
+      const seen = new Set();
+      for (const item of arr) {
+        if (typeof item !== "string" || !TAG_SLUG_RE.test(item)) {
+          const sp = findFieldSpan(line, key, "value");
+          diags.push({
+            lineIndex,
+            ...sp,
+            message: `tag set '${key}' entry '${String(item)}' must match ^[a-z][a-z0-9_-]*$`,
+          });
+        } else if (seen.has(item)) {
+          const sp = findFieldSpan(line, key, "value");
+          diags.push({
+            lineIndex,
+            ...sp,
+            message: `duplicate value '${item}' in tag set '${key}'`,
+          });
+        } else {
+          seen.add(item);
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Validate raw v0.6.0 JSONL and return precise token-level squiggle spans.
  * @param {string} raw
  * @returns {Array<{ lineIndex: number, start: number, end: number, message: string }>}
  */
 export function validateCanonLines(raw) {
   /** @type {Array<{ lineIndex: number, start: number, end: number, message: string }>} */
   const diags = [];
+  /** @type {Map<string, { mode: "mutex" | "set", line: number }>} */
+  const axisModes = new Map();
   const lines = raw.split("\n");
+
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const trimmed = line.trim();
@@ -228,6 +327,36 @@ export function validateCanonLines(raw) {
         } else if (typeof rec.id !== "string" || rec.id.length === 0) {
           const sp = findFieldSpan(line, "id", "value");
           diags.push({ lineIndex: i, ...sp, message: `${kind} 'id' must be a non-empty string` });
+        }
+        validateTagsField(line, i, rec.tags, axisModes, diags);
+      }
+      if (kind === "gate" || kind === "tool") {
+        if ("global" in rec) {
+          const sp = findFieldSpan(line, "global", "key");
+          diags.push({
+            lineIndex: i,
+            ...sp,
+            message: "'global' was removed in v0.6.0; use 'tags' and '-F' filters instead",
+          });
+        }
+        if ("on_disabled" in rec && rec.on_disabled !== "reject" && rec.on_disabled !== "pass") {
+          const sp = findFieldSpan(line, "on_disabled", "value");
+          diags.push({
+            lineIndex: i,
+            ...sp,
+            message: "on_disabled must be 'reject' or 'pass'",
+          });
+        }
+        if (
+          "needs" in rec &&
+          (!Array.isArray(rec.needs) || rec.needs.some((x) => typeof x !== "string" || !x))
+        ) {
+          const sp = findFieldSpan(line, "needs", "value");
+          diags.push({
+            lineIndex: i,
+            ...sp,
+            message: "needs must be an array of non-empty node IDs",
+          });
         }
       }
       if (kind === "actor") {
@@ -291,8 +420,7 @@ export function validateCanonLines(raw) {
 }
 
 /**
- * Render full JSONL editor buffer as block `.code-line` rows so both unwrapped and `is-wrap`
- * modes preserve exact `N * line-height` row geometry without inline ascent/descent drift.
+ * Render full JSONL editor buffer as block `.code-line` rows.
  * @param {string} raw
  * @param {number} [activeLine]
  * @returns {DocumentFragment}
@@ -345,18 +473,9 @@ export function diffInlineSpan(oldLine, newLine) {
 }
 
 /**
- * Compute an LCS-based line diff so inserting/deleting a line never shifts-marks lines below it.
+ * Compute an LCS-based line diff so inserting/deleting a line never shift-marks lines below it.
  * @param {string} saved
  * @param {string} current
- * @returns {{
- *   added: number,
- *   removed: number,
- *   modified: number,
- *   editedIndices: Set<number>,
- *   addedIndices: Set<number>,
- *   oldByNewIdx: Map<number, string>,
- *   lines: Array<{ kind: "ctx" | "add" | "del" | "mod", lineNo: number, text: string, oldText?: string }>
- * }}
  */
 export function computeLineDiff(saved, current) {
   const a = saved.split("\n");

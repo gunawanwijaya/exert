@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := check
-.PHONY: build test cov check sync size actions serve clean purge
+.PHONY: build test cov check sync size actions ui serve clean purge
 
 TOOL        := target/.cache/exert/bin/tool
 SHELL       := /usr/bin/env bash
@@ -38,9 +38,12 @@ purge: $(TOOL)
 	@$(TOOL) purge
 
 UI_BUNDLE := target/.cache/exert/bundle/admin.min.html
+UI_SRCS   := $(wildcard web/admin/*.html web/admin/src/*.css web/admin/src/*.js web/admin/src/panes/*.js)
 
-$(UI_BUNDLE): web/icons.js web/admin/index.html web/admin/index.css web/admin/index.js web/admin/src_highlight.js web/admin/src_graph.js $(TOOL)
-	@$(TOOL) ui
+$(UI_BUNDLE): $(UI_SRCS) $(TOOL)
+	@$(TOOL) ui | $(JQ)
+
+ui: $(UI_BUNDLE)
 
 serve: $(UI_BUNDLE)
 	@cargo build --profile release-fast --features mcp

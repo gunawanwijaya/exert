@@ -1,8 +1,9 @@
-//! Static topology validation and pausable Sans-I/O coroutine for `check`, `probe`, and `step`.
+//! Static topology validation and pausable Sans-I/O coroutine (single-step & parallel wave) for `check`, `probe`, and `step`.
 
+use crate::bitset::FilterExpr;
 use crate::canon::{Canon, EdgeNode};
-use crate::dag::{build_call, topo_order};
-use crate::model::{Envelope, ExertError, StepOut};
+use crate::dag::{build_call, extract_deps, topo_waves, validate_dag};
+use crate::model::{BatchOut, CallReq, Envelope, ExertError, NodeStatus, StepOut};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -15,6 +16,8 @@ use serde_json::{Value, json};
 pub struct ValidationReport {
     /// Deterministic FNV-1a fingerprint of the loaded canon.
     pub fingerprint: String,
+    /// Number of active explicit `state` circuit-breakers.
+    pub states: usize,
     /// Number of active `fact` declarations.
     pub facts: usize,
     /// Number of active `tool` declarations.
@@ -23,32 +26,23 @@ pub struct ValidationReport {
     pub gates: usize,
     /// Number of active `edge` declarations.
     pub edges: usize,
+    /// Number of disabled `state`, `tool`, `gate`, or `edge` declarations.
+    pub disabled: usize,
 }
 
 impl Canon {
-    /// Validates DAG acyclicity, `$id` references, and FSA edge gate/effect references with 0 execution.
+    /// Validates DAG acyclicity, `$id`/`needs` refs, FSA topology, ACL targets, and auth env keys with 0 execution.
     pub fn validate(&self) -> Result<ValidationReport, Vec<ExertError>> {
         let mut errors = Vec::new();
-        let active_execs: Vec<String> = self
-            .exec_order
-            .iter()
-            .filter(|id| self.execs.get(*id).is_some_and(|n| n.enabled))
-            .cloned()
-            .collect();
 
-        if let Err(e) = topo_order(self, &active_execs) {
+        if let Err(e) = validate_dag(self) {
             errors.extend(e);
         }
 
-        for edge in self.edges.iter().filter(|e| e.enabled) {
+        for edge in &self.edges {
             for g in &edge.gates {
                 match self.execs.get(g) {
-                    Some(n) if n.is_gate && n.enabled => {}
-                    Some(n) if !n.enabled => errors.push(ExertError::new(
-                        "E_NODE_DISABLED",
-                        Some(edge.id.clone()),
-                        format!("edge '{}' references disabled gate '{g}'", edge.id),
-                    )),
+                    Some(n) if n.is_gate() => {}
                     _ => errors.push(ExertError::new(
                         "E_UNKNOWN_GATE",
                         Some(edge.id.clone()),
@@ -57,21 +51,17 @@ impl Canon {
                 }
             }
             for eff in &edge.effects {
-                match self.execs.get(eff) {
-                    Some(n) if n.enabled => {}
-                    Some(_) => errors.push(ExertError::new(
-                        "E_NODE_DISABLED",
-                        Some(edge.id.clone()),
-                        format!("edge '{}' references disabled effect '{eff}'", edge.id),
-                    )),
-                    None => errors.push(ExertError::new(
+                if !self.execs.contains_key(eff) {
+                    errors.push(ExertError::new(
                         "E_UNKNOWN_EFFECT",
                         Some(edge.id.clone()),
                         format!("edge '{}' references unknown effect '{eff}'", edge.id),
-                    )),
+                    ));
                 }
             }
         }
+
+        errors.extend(self.acl_index.validate_patterns(&self.acls));
 
         fn is_valid_env_key(k: &str) -> bool {
             let mut chars = k.chars();
@@ -84,8 +74,7 @@ impl Canon {
             chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
         }
 
-        let mut seen_env_keys: alloc::collections::BTreeMap<String, String> =
-            alloc::collections::BTreeMap::new();
+        let mut seen_env_keys: BTreeMap<String, String> = BTreeMap::new();
         if let Some(se) = &self.session_env {
             if !is_valid_env_key(se) {
                 errors.push(ExertError::new(
@@ -99,7 +88,7 @@ impl Canon {
         }
 
         let mut any_kdf_actor = false;
-        for actor in self.actors.values().filter(|a| a.enabled) {
+        for actor in self.actors.values().filter(|a| a.is_enabled()) {
             for role in &actor.roles {
                 if !self.acls.contains_key(role) {
                     errors.push(ExertError::new(
@@ -177,20 +166,34 @@ impl Canon {
             return Err(errors);
         }
 
+        let disabled = self
+            .states
+            .values()
+            .filter(|s| !s.flags.is_enabled())
+            .count()
+            + self.execs.values().filter(|e| !e.is_enabled()).count()
+            + self.edges.iter().filter(|e| !e.is_enabled()).count();
+
         Ok(ValidationReport {
             fingerprint: self.fingerprint.clone(),
-            facts: self.facts.values().filter(|f| f.enabled).count(),
+            states: self
+                .states
+                .values()
+                .filter(|s| s.flags.is_enabled())
+                .count(),
+            facts: self.facts.values().filter(|f| f.is_enabled()).count(),
             tools: self
                 .execs
                 .values()
-                .filter(|e| e.enabled && !e.is_gate)
+                .filter(|e| e.is_enabled() && !e.is_gate())
                 .count(),
             gates: self
                 .execs
                 .values()
-                .filter(|e| e.enabled && e.is_gate)
+                .filter(|e| e.is_enabled() && e.is_gate())
                 .count(),
-            edges: self.edges.iter().filter(|e| e.enabled).count(),
+            edges: self.edges.iter().filter(|e| e.is_enabled()).count(),
+            disabled,
         })
     }
 }
@@ -199,16 +202,20 @@ impl Canon {
 enum Mode {
     Check {
         targets: Vec<String>,
-        queue: Vec<String>,
-        cursor: usize,
+        waves: Vec<Vec<String>>,
+        wave_idx: usize,
+        node_idx: usize,
+        waived: Vec<String>,
         errors: Vec<ExertError>,
     },
     Probe {
         state: String,
         candidates: Vec<EdgeNode>,
         edge_idx: usize,
-        queue: Vec<String>,
-        cursor: usize,
+        waves: Vec<Vec<String>>,
+        wave_idx: usize,
+        node_idx: usize,
+        edge_waived: Vec<String>,
         passable: Vec<Value>,
         blocked: BTreeMap<String, Vec<ExertError>>,
         edge_errs: Vec<ExertError>,
@@ -220,83 +227,142 @@ enum Mode {
         candidates: Vec<EdgeNode>,
         edge_idx: usize,
         phase2: bool,
-        queue: Vec<String>,
-        cursor: usize,
+        waves: Vec<Vec<String>>,
+        wave_idx: usize,
+        node_idx: usize,
+        waived: Vec<String>,
         effect_results: BTreeMap<String, Value>,
         edge_errs: Vec<ExertError>,
         all_errs: Vec<ExertError>,
     },
 }
 
-/// Pausable Sans-I/O execution session with per-step DP memoization.
+/// Pausable Sans-I/O execution session with per-step DP memoization, wave parallelism, and `stage_ms` timings.
 #[derive(Debug, Clone)]
 pub struct Session {
     canon: Canon,
     facts: BTreeMap<String, Value>,
     memo: BTreeMap<String, Value>,
     memo_err: BTreeMap<String, Vec<ExertError>>,
-    pending_id: Option<String>,
+    stage_ms: BTreeMap<String, u64>,
+    pending: BTreeSet<String>,
     mode: Mode,
     done: Option<Envelope>,
 }
 
-fn global_gates(canon: &Canon) -> Vec<String> {
-    canon
-        .exec_order
-        .iter()
-        .filter(|id| {
-            canon
-                .execs
-                .get(*id)
-                .is_some_and(|n| canon.is_global_gate(n))
-        })
-        .cloned()
-        .collect()
+fn select_check_targets(
+    canon: &Canon,
+    targets: Vec<String>,
+    filters: &[FilterExpr],
+) -> Result<Vec<String>, Vec<ExertError>> {
+    if !targets.is_empty() {
+        if filters.is_empty() {
+            return Ok(targets);
+        }
+        let mut errs = Vec::new();
+        let mut out = Vec::new();
+        for id in targets {
+            let Some(node) = canon.execs.get(&id) else {
+                errs.push(ExertError::new(
+                    "E_UNKNOWN_NODE",
+                    Some(id.clone()),
+                    format!("unknown tool or gate '{id}'"),
+                ));
+                continue;
+            };
+            let kind = if node.is_gate() { "gate" } else { "tool" };
+            if canon.matches_filters(&node.id, kind, node.is_enabled(), &node.tag_bits, filters) {
+                out.push(id);
+            }
+        }
+        return if errs.is_empty() { Ok(out) } else { Err(errs) };
+    }
+
+    let explicit_kind_filter = filters.iter().any(|f| f.key == "@kind");
+    let mut out = Vec::new();
+    for id in &canon.exec_order {
+        let Some(node) = canon.execs.get(id) else {
+            continue;
+        };
+        if !explicit_kind_filter && !node.is_gate() {
+            continue;
+        }
+        let kind = if node.is_gate() { "gate" } else { "tool" };
+        if canon.matches_filters(&node.id, kind, node.is_enabled(), &node.tag_bits, filters) {
+            out.push(id.clone());
+        }
+    }
+    Ok(out)
 }
 
 fn sorted_edges(canon: &Canon, state: &str, event: Option<&str>) -> Vec<EdgeNode> {
     let mut matched: Vec<EdgeNode> = canon
         .edges
         .iter()
-        .filter(|e| e.enabled && e.from == state && event.is_none_or(|ev| e.on == ev))
+        .filter(|e| e.is_enabled() && e.from == state && event.is_none_or(|ev| e.on == ev))
         .cloned()
         .collect();
     matched.sort_by_key(|a| core::cmp::Reverse(a.priority));
     matched
 }
 
-fn edge_phase1_plan(canon: &Canon, edge: &EdgeNode) -> Result<Vec<String>, Vec<ExertError>> {
-    let mut targets = global_gates(canon);
-    for g in &edge.gates {
-        if !targets.contains(g) {
-            targets.push(g.clone());
+fn push_unique(list: &mut Vec<String>, id: &str) {
+    if !list.iter().any(|s| s == id) {
+        list.push(id.to_string());
+    }
+}
+
+fn failed_dep<'a>(
+    canon: &Canon,
+    memo_err: &'a BTreeMap<String, Vec<ExertError>>,
+    node_id: &str,
+) -> Option<&'a Vec<ExertError>> {
+    let node = canon.execs.get(node_id)?;
+    for dep in extract_deps(node) {
+        if let Some(errs) = memo_err.get(&dep) {
+            return Some(errs);
         }
     }
-    topo_order(canon, &targets)
+    None
+}
+
+fn total_stage_ms(stage_ms: &BTreeMap<String, u64>) -> u64 {
+    stage_ms.values().copied().sum()
 }
 
 impl Session {
-    /// Starts a stateless CI/DAG evaluation over explicit `targets` (or all active global gates if empty).
+    /// Starts a stateless CI/DAG evaluation over explicit `targets` (or all declared `gate` nodes if empty).
     pub fn check(canon: Canon, targets: Vec<String>, facts: BTreeMap<String, Value>) -> Self {
-        let resolved_targets = if targets.is_empty() {
-            global_gates(&canon)
-        } else {
-            targets
-        };
-        let (queue, done) = match topo_order(&canon, &resolved_targets) {
-            Ok(q) => (q, None),
-            Err(errs) => (Vec::new(), Some(Envelope::err(errs))),
+        Self::check_filtered(canon, targets, &[], facts)
+    }
+
+    /// Starts a stateless CI/DAG evaluation filtered by `-F` [`FilterExpr`] predicates.
+    pub fn check_filtered(
+        canon: Canon,
+        targets: Vec<String>,
+        filters: &[FilterExpr],
+        facts: BTreeMap<String, Value>,
+    ) -> Self {
+        let (resolved_targets, waves, done) = match select_check_targets(&canon, targets, filters) {
+            Ok(sel) => match topo_waves(&canon, &sel) {
+                Ok(w) => (sel, w, None),
+                Err(errs) => (sel, Vec::new(), Some(Envelope::err(errs))),
+            },
+            Err(errs) => (Vec::new(), Vec::new(), Some(Envelope::err(errs))),
         };
         Self {
             canon,
             facts,
             memo: BTreeMap::new(),
             memo_err: BTreeMap::new(),
-            pending_id: None,
+            stage_ms: BTreeMap::new(),
+            pending: BTreeSet::new(),
             mode: Mode::Check {
                 targets: resolved_targets,
-                queue,
-                cursor: 0,
+                waves,
+                wave_idx: 0,
+                node_idx: 0,
+                waived: Vec::new(),
                 errors: Vec::new(),
             },
             done,
@@ -316,13 +382,16 @@ impl Session {
             facts,
             memo: BTreeMap::new(),
             memo_err: BTreeMap::new(),
-            pending_id: None,
+            stage_ms: BTreeMap::new(),
+            pending: BTreeSet::new(),
             mode: Mode::Probe {
                 state,
                 candidates,
                 edge_idx: 0,
-                queue: Vec::new(),
-                cursor: 0,
+                waves: Vec::new(),
+                wave_idx: 0,
+                node_idx: 0,
+                edge_waived: Vec::new(),
                 passable: Vec::new(),
                 blocked: BTreeMap::new(),
                 edge_errs: Vec::new(),
@@ -340,7 +409,13 @@ impl Session {
         dry_run: bool,
     ) -> Self {
         let candidates = sorted_edges(&canon, &state, Some(&event));
-        let done = if candidates.is_empty() {
+        let done = if canon.is_state_disabled(&state) {
+            Some(Envelope::err(alloc::vec![ExertError::new(
+                "E_STATE_DISABLED",
+                Some(state.clone()),
+                format!("source state '{state}' is disabled"),
+            )]))
+        } else if candidates.is_empty() {
             Some(Envelope::err(alloc::vec![ExertError::new(
                 "E_NO_EDGE",
                 Some(state.clone()),
@@ -354,7 +429,8 @@ impl Session {
             facts,
             memo: BTreeMap::new(),
             memo_err: BTreeMap::new(),
-            pending_id: None,
+            stage_ms: BTreeMap::new(),
+            pending: BTreeSet::new(),
             mode: Mode::Step {
                 state,
                 event,
@@ -362,8 +438,10 @@ impl Session {
                 candidates,
                 edge_idx: 0,
                 phase2: false,
-                queue: Vec::new(),
-                cursor: 0,
+                waves: Vec::new(),
+                wave_idx: 0,
+                node_idx: 0,
+                waived: Vec::new(),
                 effect_results: BTreeMap::new(),
                 edge_errs: Vec::new(),
                 all_errs: Vec::new(),
@@ -372,19 +450,18 @@ impl Session {
         }
     }
 
-    /// Advances the coroutine until it either needs a host call ([`StepOut::Call`]) or finishes ([`StepOut::Done`]).
-    pub fn next_action(&mut self) -> StepOut {
+    fn pull_calls(&mut self, max_batch: usize) -> BatchOut {
         if let Some(env) = &self.done {
-            return StepOut::Done {
+            return BatchOut::Done {
                 result: env.clone(),
             };
         }
-        if let Some(pending) = &self.pending_id {
-            return StepOut::Done {
+        if let Some(pending) = self.pending.iter().next() {
+            return BatchOut::Done {
                 result: Envelope::err(alloc::vec![ExertError::new(
                     "E_AWAITING_RESUME",
                     Some(pending.clone()),
-                    format!("must call resume('{pending}', envelope) before next_action()"),
+                    format!("must call resume('{pending}', envelope) before advancing"),
                 )]),
             };
         }
@@ -393,44 +470,76 @@ impl Session {
             match &mut self.mode {
                 Mode::Check {
                     targets,
-                    queue,
-                    cursor,
+                    waves,
+                    wave_idx,
+                    node_idx,
+                    waived,
                     errors,
                 } => {
-                    if *cursor >= queue.len() {
+                    while *wave_idx < waves.len() && *node_idx >= waves[*wave_idx].len() {
+                        *wave_idx += 1;
+                        *node_idx = 0;
+                    }
+                    if *wave_idx >= waves.len() {
                         let env = if errors.is_empty() {
+                            let mut passed = Vec::new();
                             let mut out = serde_json::Map::new();
                             for t in targets.iter() {
+                                if waived.contains(t) {
+                                    continue;
+                                }
+                                passed.push(t.clone());
                                 if let Some(v) = self.memo.get(t) {
                                     out.insert(t.clone(), v.clone());
                                 }
                             }
-                            Envelope::ok(json!({ "passed": targets, "results": out }))
+                            Envelope::ok(json!({
+                                "passed": passed,
+                                "waived": waived,
+                                "results": out,
+                                "stage_ms": self.stage_ms,
+                                "elapsed_ms": total_stage_ms(&self.stage_ms),
+                            }))
                         } else {
                             Envelope::err(errors.clone())
                         };
                         self.done = Some(env.clone());
-                        return StepOut::Done { result: env };
+                        return BatchOut::Done { result: env };
                     }
-                    let id = queue[*cursor].clone();
-                    *cursor += 1;
-                    if self.memo.contains_key(&id) {
-                        continue;
-                    }
-                    if let Some(cached_errs) = self.memo_err.get(&id) {
-                        errors.extend(cached_errs.clone());
-                        continue;
-                    }
-                    let node = &self.canon.execs[&id];
-                    match build_call(node, &self.canon, &self.facts, &self.memo) {
-                        Ok(call) => {
-                            self.pending_id = Some(id);
-                            return StepOut::Call { call };
+
+                    let mut batch: Vec<CallReq> = Vec::new();
+                    while *node_idx < waves[*wave_idx].len() && batch.len() < max_batch {
+                        let id = waves[*wave_idx][*node_idx].clone();
+                        *node_idx += 1;
+                        if self.memo.contains_key(&id) {
+                            continue;
                         }
-                        Err(err) => {
-                            self.memo_err.insert(id, alloc::vec![err.clone()]);
-                            errors.push(err);
+                        if let Some(cached_errs) = self.memo_err.get(&id) {
+                            errors.extend(cached_errs.clone());
+                            continue;
                         }
+                        let node = &self.canon.execs[&id];
+                        if node.status() == NodeStatus::DisabledPass {
+                            push_unique(waived, &id);
+                            continue;
+                        }
+                        if failed_dep(&self.canon, &self.memo_err, &id).is_some() {
+                            self.memo_err.entry(id).or_default();
+                            continue;
+                        }
+                        match build_call(node, &self.canon, &self.facts, &self.memo) {
+                            Ok(call) => {
+                                self.pending.insert(id);
+                                batch.push(call);
+                            }
+                            Err(err) => {
+                                self.memo_err.insert(id, alloc::vec![err.clone()]);
+                                errors.push(err);
+                            }
+                        }
+                    }
+                    if !batch.is_empty() {
+                        return BatchOut::Calls { calls: batch };
                     }
                 }
 
@@ -438,8 +547,10 @@ impl Session {
                     state,
                     candidates,
                     edge_idx,
-                    queue,
-                    cursor,
+                    waves,
+                    wave_idx,
+                    node_idx,
+                    edge_waived,
                     passable,
                     blocked,
                     edge_errs,
@@ -449,60 +560,118 @@ impl Session {
                             "state": state,
                             "passable": passable,
                             "blocked": blocked,
+                            "stage_ms": self.stage_ms,
+                            "elapsed_ms": total_stage_ms(&self.stage_ms),
                         }));
                         self.done = Some(env.clone());
-                        return StepOut::Done { result: env };
+                        return BatchOut::Done { result: env };
                     }
-                    if *cursor == 0 && queue.is_empty() && edge_errs.is_empty() {
-                        match edge_phase1_plan(&self.canon, &candidates[*edge_idx]) {
-                            Ok(q) => *queue = q,
-                            Err(errs) => {
-                                blocked.insert(candidates[*edge_idx].id.clone(), errs);
-                                *edge_idx += 1;
-                                continue;
+                    if *wave_idx == 0 && *node_idx == 0 && waves.is_empty() && edge_errs.is_empty()
+                    {
+                        let edge = &candidates[*edge_idx];
+                        if self.canon.is_state_disabled(state) {
+                            edge_errs.push(ExertError::new(
+                                "E_STATE_DISABLED",
+                                Some(state.clone()),
+                                format!("source state '{state}' is disabled"),
+                            ));
+                        } else if self.canon.is_state_disabled(&edge.to) {
+                            edge_errs.push(ExertError::new(
+                                "E_STATE_DISABLED",
+                                Some(edge.to.clone()),
+                                format!("target state '{}' is disabled", edge.to),
+                            ));
+                        } else {
+                            match topo_waves(&self.canon, &edge.gates) {
+                                Ok(w) => *waves = w,
+                                Err(errs) => {
+                                    blocked.insert(edge.id.clone(), errs);
+                                    *edge_idx += 1;
+                                    continue;
+                                }
                             }
                         }
                     }
                     if !edge_errs.is_empty() {
                         blocked
                             .insert(candidates[*edge_idx].id.clone(), core::mem::take(edge_errs));
-                        queue.clear();
-                        *cursor = 0;
+                        waves.clear();
+                        edge_waived.clear();
+                        *wave_idx = 0;
+                        *node_idx = 0;
                         *edge_idx += 1;
                         continue;
                     }
-                    if *cursor >= queue.len() {
+                    while *wave_idx < waves.len() && *node_idx >= waves[*wave_idx].len() {
+                        *wave_idx += 1;
+                        *node_idx = 0;
+                    }
+                    if *wave_idx >= waves.len() {
                         let e = &candidates[*edge_idx];
-                        passable.push(json!({
+                        let mut item = json!({
                             "edge": e.id,
                             "on": e.on,
                             "to": e.to,
                             "priority": e.priority,
-                        }));
-                        queue.clear();
-                        *cursor = 0;
+                        });
+                        if !edge_waived.is_empty()
+                            && let Some(obj) = item.as_object_mut()
+                        {
+                            obj.insert(String::from("waived"), json!(edge_waived));
+                        }
+                        passable.push(item);
+                        waves.clear();
+                        edge_waived.clear();
+                        *wave_idx = 0;
+                        *node_idx = 0;
                         *edge_idx += 1;
                         continue;
                     }
-                    let id = queue[*cursor].clone();
-                    *cursor += 1;
-                    if self.memo.contains_key(&id) {
-                        continue;
-                    }
-                    if let Some(cached) = self.memo_err.get(&id) {
-                        edge_errs.extend(cached.clone());
-                        continue;
-                    }
-                    let node = &self.canon.execs[&id];
-                    match build_call(node, &self.canon, &self.facts, &self.memo) {
-                        Ok(call) => {
-                            self.pending_id = Some(id);
-                            return StepOut::Call { call };
+
+                    let mut batch: Vec<CallReq> = Vec::new();
+                    while *node_idx < waves[*wave_idx].len() && batch.len() < max_batch {
+                        let id = waves[*wave_idx][*node_idx].clone();
+                        *node_idx += 1;
+                        if self.memo.contains_key(&id) {
+                            continue;
                         }
-                        Err(err) => {
-                            self.memo_err.insert(id, alloc::vec![err.clone()]);
-                            edge_errs.push(err);
+                        if let Some(cached) = self.memo_err.get(&id) {
+                            edge_errs.extend(cached.clone());
+                            continue;
                         }
+                        let node = &self.canon.execs[&id];
+                        if node.status() == NodeStatus::DisabledPass {
+                            push_unique(edge_waived, &id);
+                            continue;
+                        }
+                        if let Some(dep_errs) =
+                            failed_dep(&self.canon, &self.memo_err, &id).cloned()
+                        {
+                            if !dep_errs.is_empty() {
+                                edge_errs.extend(dep_errs);
+                            } else if edge_errs.is_empty() {
+                                edge_errs.push(ExertError::new(
+                                    "E_DEP_FAILED",
+                                    Some(id.clone()),
+                                    format!("skipped '{id}' because an upstream dependency failed"),
+                                ));
+                            }
+                            self.memo_err.entry(id).or_default();
+                            continue;
+                        }
+                        match build_call(node, &self.canon, &self.facts, &self.memo) {
+                            Ok(call) => {
+                                self.pending.insert(id);
+                                batch.push(call);
+                            }
+                            Err(err) => {
+                                self.memo_err.insert(id, alloc::vec![err.clone()]);
+                                edge_errs.push(err);
+                            }
+                        }
+                    }
+                    if !batch.is_empty() {
+                        return BatchOut::Calls { calls: batch };
                     }
                 }
 
@@ -513,8 +682,10 @@ impl Session {
                     candidates,
                     edge_idx,
                     phase2,
-                    queue,
-                    cursor,
+                    waves,
+                    wave_idx,
+                    node_idx,
+                    waived,
                     effect_results,
                     edge_errs,
                     all_errs,
@@ -531,13 +702,29 @@ impl Session {
                                 all_errs.clone()
                             });
                             self.done = Some(env.clone());
-                            return StepOut::Done { result: env };
+                            return BatchOut::Done { result: env };
                         }
-                        if *cursor == 0 && queue.is_empty() && edge_errs.is_empty() {
-                            match edge_phase1_plan(&self.canon, &candidates[*edge_idx]) {
-                                Ok(q) => *queue = q,
+                        if *wave_idx == 0
+                            && *node_idx == 0
+                            && waves.is_empty()
+                            && edge_errs.is_empty()
+                        {
+                            let edge = &candidates[*edge_idx];
+                            if self.canon.is_state_disabled(&edge.to) {
+                                all_errs.push(ExertError::new(
+                                    "E_STATE_DISABLED",
+                                    Some(edge.to.clone()),
+                                    format!("target state '{}' is disabled", edge.to),
+                                ));
+                                waived.clear();
+                                *edge_idx += 1;
+                                continue;
+                            }
+                            match topo_waves(&self.canon, &edge.gates) {
+                                Ok(w) => *waves = w,
                                 Err(errs) => {
                                     all_errs.extend(errs);
+                                    waived.clear();
                                     *edge_idx += 1;
                                     continue;
                                 }
@@ -545,12 +732,18 @@ impl Session {
                         }
                         if !edge_errs.is_empty() {
                             all_errs.append(edge_errs);
-                            queue.clear();
-                            *cursor = 0;
+                            waves.clear();
+                            waived.clear();
+                            *wave_idx = 0;
+                            *node_idx = 0;
                             *edge_idx += 1;
                             continue;
                         }
-                        if *cursor >= queue.len() {
+                        while *wave_idx < waves.len() && *node_idx >= waves[*wave_idx].len() {
+                            *wave_idx += 1;
+                            *node_idx = 0;
+                        }
+                        if *wave_idx >= waves.len() {
                             let edge = &candidates[*edge_idx];
                             if *dry_run || edge.effects.is_empty() {
                                 let env = Envelope::ok(json!({
@@ -560,41 +753,62 @@ impl Session {
                                     "to": edge.to,
                                     "dry_run": *dry_run,
                                     "effects": effect_results,
+                                    "waived": waived,
+                                    "stage_ms": self.stage_ms,
+                                    "elapsed_ms": total_stage_ms(&self.stage_ms),
                                 }));
                                 self.done = Some(env.clone());
-                                return StepOut::Done { result: env };
+                                return BatchOut::Done { result: env };
                             }
                             *phase2 = true;
-                            *cursor = 0;
-                            *queue = match topo_order(&self.canon, &edge.effects) {
-                                Ok(q) => q,
+                            *wave_idx = 0;
+                            *node_idx = 0;
+                            match topo_waves(&self.canon, &edge.effects) {
+                                Ok(w) => *waves = w,
                                 Err(errs) => {
                                     let env = Envelope::err(errs);
                                     self.done = Some(env.clone());
-                                    return StepOut::Done { result: env };
+                                    return BatchOut::Done { result: env };
                                 }
-                            };
+                            }
                             continue;
                         }
                     } else {
                         let edge = &candidates[*edge_idx];
                         if !edge_errs.is_empty() {
                             let env = if let Some(fault) = &edge.fault_to {
-                                Envelope::ok(json!({
-                                    "from": state,
-                                    "on": event,
-                                    "edge": edge.id,
-                                    "to": fault,
-                                    "faulted": true,
-                                    "errors": edge_errs,
-                                }))
+                                if self.canon.is_state_disabled(fault) {
+                                    let mut errs = edge_errs.clone();
+                                    errs.push(ExertError::new(
+                                        "E_STATE_DISABLED",
+                                        Some(fault.clone()),
+                                        format!("fault_to state '{fault}' is disabled"),
+                                    ));
+                                    Envelope::err(errs)
+                                } else {
+                                    Envelope::ok(json!({
+                                        "from": state,
+                                        "on": event,
+                                        "edge": edge.id,
+                                        "to": fault,
+                                        "faulted": true,
+                                        "waived": waived,
+                                        "errors": edge_errs,
+                                        "stage_ms": self.stage_ms,
+                                        "elapsed_ms": total_stage_ms(&self.stage_ms),
+                                    }))
+                                }
                             } else {
                                 Envelope::err(edge_errs.clone())
                             };
                             self.done = Some(env.clone());
-                            return StepOut::Done { result: env };
+                            return BatchOut::Done { result: env };
                         }
-                        if *cursor >= queue.len() {
+                        while *wave_idx < waves.len() && *node_idx >= waves[*wave_idx].len() {
+                            *wave_idx += 1;
+                            *node_idx = 0;
+                        }
+                        if *wave_idx >= waves.len() {
                             let env = Envelope::ok(json!({
                                 "from": state,
                                 "on": event,
@@ -602,50 +816,105 @@ impl Session {
                                 "to": edge.to,
                                 "dry_run": false,
                                 "effects": effect_results,
+                                "waived": waived,
+                                "stage_ms": self.stage_ms,
+                                "elapsed_ms": total_stage_ms(&self.stage_ms),
                             }));
                             self.done = Some(env.clone());
-                            return StepOut::Done { result: env };
+                            return BatchOut::Done { result: env };
                         }
                     }
 
-                    let id = queue[*cursor].clone();
-                    *cursor += 1;
-                    if !*phase2 && self.memo.contains_key(&id) {
-                        continue;
-                    }
-                    if !*phase2 && let Some(cached) = self.memo_err.get(&id) {
-                        edge_errs.extend(cached.clone());
-                        continue;
-                    }
-                    let node = &self.canon.execs[&id];
-                    match build_call(node, &self.canon, &self.facts, &self.memo) {
-                        Ok(call) => {
-                            self.pending_id = Some(id);
-                            return StepOut::Call { call };
+                    let mut batch: Vec<CallReq> = Vec::new();
+                    while *node_idx < waves[*wave_idx].len() && batch.len() < max_batch {
+                        let id = waves[*wave_idx][*node_idx].clone();
+                        *node_idx += 1;
+                        if !*phase2 && self.memo.contains_key(&id) {
+                            continue;
                         }
-                        Err(err) => {
-                            if !*phase2 {
-                                self.memo_err.insert(id, alloc::vec![err.clone()]);
+                        if !*phase2 && let Some(cached) = self.memo_err.get(&id) {
+                            edge_errs.extend(cached.clone());
+                            continue;
+                        }
+                        let node = &self.canon.execs[&id];
+                        if node.status() == NodeStatus::DisabledPass {
+                            push_unique(waived, &id);
+                            continue;
+                        }
+                        if let Some(dep_errs) =
+                            failed_dep(&self.canon, &self.memo_err, &id).cloned()
+                        {
+                            if !dep_errs.is_empty() {
+                                edge_errs.extend(dep_errs);
+                            } else if edge_errs.is_empty() {
+                                edge_errs.push(ExertError::new(
+                                    "E_DEP_FAILED",
+                                    Some(id.clone()),
+                                    format!("skipped '{id}' because an upstream dependency failed"),
+                                ));
                             }
-                            edge_errs.push(err);
+                            if !*phase2 {
+                                self.memo_err.entry(id).or_default();
+                            }
+                            continue;
                         }
+                        match build_call(node, &self.canon, &self.facts, &self.memo) {
+                            Ok(call) => {
+                                self.pending.insert(id);
+                                batch.push(call);
+                            }
+                            Err(err) => {
+                                if !*phase2 {
+                                    self.memo_err.insert(id, alloc::vec![err.clone()]);
+                                }
+                                edge_errs.push(err);
+                            }
+                        }
+                    }
+                    if !batch.is_empty() {
+                        return BatchOut::Calls { calls: batch };
                     }
                 }
             }
         }
     }
 
-    /// Feeds the host execution [`Envelope`] for the pending call `id` back into the coroutine.
+    /// Advances the coroutine sequentially, yielding one host call ([`StepOut::Call`]) or finishing ([`StepOut::Done`]).
+    pub fn next_action(&mut self) -> StepOut {
+        match self.pull_calls(1) {
+            BatchOut::Calls { mut calls } => StepOut::Call {
+                call: calls.remove(0),
+            },
+            BatchOut::Done { result } => StepOut::Done { result },
+        }
+    }
+
+    /// Advances the coroutine by an entire parallel-safe DAG wave ([`BatchOut::Calls`]) or finishes ([`BatchOut::Done`]).
+    pub fn next_ready_batch(&mut self) -> BatchOut {
+        self.pull_calls(usize::MAX)
+    }
+
+    /// Feeds the host execution [`Envelope`] for pending call `id` back into the coroutine.
     pub fn resume(&mut self, id: &str, env: Envelope) -> Result<(), ExertError> {
-        let Some(expected) = self.pending_id.take() else {
+        self.resume_timed(id, env, None)
+    }
+
+    /// Feeds the host execution [`Envelope`] and optional host-measured `elapsed_ms` back into the coroutine.
+    pub fn resume_timed(
+        &mut self,
+        id: &str,
+        env: Envelope,
+        elapsed_ms: Option<u64>,
+    ) -> Result<(), ExertError> {
+        if self.pending.is_empty() {
             return Err(ExertError::new(
                 "E_NO_PENDING_CALL",
                 Some(id.to_string()),
                 "resume called with no pending call",
             ));
-        };
-        if expected != id {
-            self.pending_id = Some(expected.clone());
+        }
+        if !self.pending.remove(id) {
+            let expected = self.pending.iter().next().cloned().unwrap_or_default();
             return Err(ExertError::new(
                 "E_RESUME_ID_MISMATCH",
                 Some(id.to_string()),
@@ -653,32 +922,36 @@ impl Session {
             ));
         }
 
+        if let Some(ms) = elapsed_ms {
+            self.stage_ms.insert(id.to_string(), ms);
+        }
+
         match env {
             Envelope::Data { data } => {
-                self.memo.insert(expected.clone(), data.clone());
+                self.memo.insert(id.to_string(), data.clone());
                 if let Mode::Step {
                     phase2: true,
                     effect_results,
                     ..
                 } = &mut self.mode
                 {
-                    effect_results.insert(expected, data);
+                    effect_results.insert(id.to_string(), data);
                 }
             }
             Envelope::Errors { errors } => match &mut self.mode {
                 Mode::Check { errors: out, .. } => {
-                    self.memo_err.insert(expected, errors.clone());
+                    self.memo_err.insert(id.to_string(), errors.clone());
                     out.extend(errors);
                 }
                 Mode::Probe { edge_errs, .. } => {
-                    self.memo_err.insert(expected, errors.clone());
+                    self.memo_err.insert(id.to_string(), errors.clone());
                     edge_errs.extend(errors);
                 }
                 Mode::Step {
                     phase2, edge_errs, ..
                 } => {
                     if !*phase2 {
-                        self.memo_err.insert(expected, errors.clone());
+                        self.memo_err.insert(id.to_string(), errors.clone());
                     }
                     edge_errs.extend(errors);
                 }
@@ -687,10 +960,13 @@ impl Session {
         Ok(())
     }
 
-    /// Returns the set of all active FSA states mentioned in `from` / `to` / `fault_to`.
+    /// Returns the set of all active FSA states mentioned in explicit `state` records or `edge` endpoints.
     pub fn known_states(&self) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
-        for e in self.canon.edges.iter().filter(|e| e.enabled) {
+        for st in self.canon.states.keys() {
+            out.insert(st.clone());
+        }
+        for e in self.canon.edges.iter().filter(|e| e.is_enabled()) {
             out.insert(e.from.clone());
             out.insert(e.to.clone());
             if let Some(f) = &e.fault_to {
@@ -698,5 +974,10 @@ impl Session {
             }
         }
         out
+    }
+
+    /// Returns a reference to the compiled [`Canon`] bound to this session.
+    pub fn canon(&self) -> &Canon {
+        &self.canon
     }
 }

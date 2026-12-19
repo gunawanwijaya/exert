@@ -1,26 +1,32 @@
-//! Shared session state, log severity filtering, cancellation registry, and SSE ring buffer.
+//! Shared `SessionHub` coordinating canon hot-reload, multi-file CAS saves, OTel ring, RBAC, and SSE replay.
 
-use crate::canon::{Canon, SourceDoc};
+use crate::canon::{Canon, SourceDoc, stage_disabled_row};
 use crate::model::ExertError;
+use crate::otel::{KeyValue, OtelHub, SeverityNumber};
+use crate::serve::auth::{
+    actor_allows, actor_allows_probe, actor_allows_step, actor_allows_tool, generate_session_key,
+    now_unix_secs, sign_session, to_hex, verify_password, verify_session, verify_token,
+};
 use crate::serve::env_store::EnvStore;
 use crate::serve::mcp_upstream::UpstreamPool;
-use crate::telemetry::TelemetryHub;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-/// RFC 5424 syslog severity levels supported by MCP `logging/setLevel`.
+const SESSION_TTL_SECS: u64 = 12 * 3600;
+const MAX_SSE_REPLAY: usize = 256;
+
+/// RFC 5424 / MCP logging severity levels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LogLevel {
-    /// Detailed debug telemetry.
+    /// Debug messages.
     Debug = 0,
-    /// Normal operational info.
+    /// Informational messages.
     Info = 1,
-    /// Significant normal events.
+    /// Normal but significant conditions.
     Notice = 2,
     /// Warning conditions.
     Warning = 3,
@@ -28,16 +34,16 @@ pub enum LogLevel {
     Error = 4,
     /// Critical conditions.
     Critical = 5,
-    /// Immediate action required.
+    /// Action must be taken immediately.
     Alert = 6,
-    /// System unusable.
+    /// System is unusable.
     Emergency = 7,
 }
 
 impl LogLevel {
-    /// Parses an MCP log level string.
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
+    /// Parses an MCP `logging/setLevel` string.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.to_ascii_lowercase().as_str() {
             "debug" => Some(Self::Debug),
             "info" => Some(Self::Info),
             "notice" => Some(Self::Notice),
@@ -51,328 +57,470 @@ impl LogLevel {
     }
 }
 
-/// Per-client MCP session metadata.
-#[derive(Debug, Clone)]
-pub struct ClientSession {
-    /// Unique session identifier (`Mcp-Session-Id`).
-    pub id: String,
-    /// Minimum log severity to emit to this client.
-    pub log_level: LogLevel,
-    /// Subscribed resource URIs for `notifications/resources/updated`.
-    pub subscribed: BTreeSet<String>,
-}
-
-/// One SSE event retained in the replay ring buffer.
-#[derive(Debug, Clone)]
-pub struct SseEvent {
-    /// Monotonic event ID (`Last-Event-ID`).
-    pub id: u64,
-    /// JSON-RPC notification payload.
-    pub payload: Value,
-}
-
-/// Shared state across `--stdio` and `--http` MCP transports.
-pub struct SessionHub {
-    /// Input file/folder specs used to load or reload the canon.
-    pub file_specs: Vec<String>,
-    /// Primary writable `.exert.jsonl` file path for `exert_stage_rows` and `/admin/save`.
-    pub primary_file: PathBuf,
-    /// Sibling `.exert.env` path verified on load and reload.
-    pub env_file: PathBuf,
-    env_store: RwLock<Arc<EnvStore>>,
-    /// Active compiled canon.
-    pub canon: RwLock<Canon>,
-    /// Loaded raw file snapshots (`path -> content`).
-    pub raw_files: RwLock<BTreeMap<String, String>>,
-    /// Per-process CSRF token for `POST /admin/save`.
-    pub csrf_token: String,
-    /// Upstream federated MCP servers declared in the active canon.
-    pub upstreams: RwLock<UpstreamPool>,
-    /// Active request cancellation tokens keyed by JSON-RPC request ID string.
-    cancels: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
-    /// Active HTTP/stdio client sessions.
-    sessions: Mutex<BTreeMap<String, ClientSession>>,
-    /// Bounded SSE replay ring buffer (last 64 notifications).
-    events: Mutex<VecDeque<SseEvent>>,
-    next_event_id: AtomicU64,
-    next_session_id: AtomicU64,
-    /// Zero-dependency telemetry tee (local ring buffer + optional OTLP/HTTP sink).
-    pub telemetry: Arc<TelemetryHub>,
-}
-
-/// Loaded `.jsonl` source tuples `(display_name, base_root, raw_content)` paired with the primary writable file path.
-#[doc(hidden)]
-pub type LoadedFiles = (Vec<(String, String, String)>, PathBuf);
-
-/// Loads all `.jsonl` files from CLI `-f` specs (files or directories).
-#[doc(hidden)]
-pub fn load_files_from_specs(specs: &[String]) -> Result<LoadedFiles, Vec<ExertError>> {
-    let mut loaded = Vec::new();
-    let mut primary = PathBuf::from(".exert.jsonl");
-    let mut found_primary = false;
-
-    for spec in specs {
-        let path = Path::new(spec);
-        if path.is_dir() {
-            let mut entries: Vec<PathBuf> = fs::read_dir(path)
-                .map_err(|e| vec![ExertError::new("E_IO", Some(spec.clone()), e.to_string())])?
-                .filter_map(Result::ok)
-                .map(|e| e.path())
-                .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("jsonl"))
-                .collect();
-            entries.sort();
-            for p in entries {
-                if !found_primary {
-                    primary = p.clone();
-                    found_primary = true;
-                }
-                let text = fs::read_to_string(&p).map_err(|e| {
-                    vec![ExertError::new(
-                        "E_IO",
-                        Some(p.display().to_string()),
-                        e.to_string(),
-                    )]
-                })?;
-                let root = p
-                    .parent()
-                    .filter(|d| !d.as_os_str().is_empty())
-                    .unwrap_or_else(|| Path::new("."))
-                    .to_string_lossy()
-                    .into_owned();
-                loaded.push((p.display().to_string(), root, text));
-            }
-        } else {
-            if !found_primary {
-                primary = path.to_path_buf();
-                found_primary = true;
-            }
-            let text = fs::read_to_string(path)
-                .map_err(|e| vec![ExertError::new("E_IO", Some(spec.clone()), e.to_string())])?;
-            let root = path
-                .parent()
-                .filter(|d| !d.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."))
-                .to_string_lossy()
-                .into_owned();
-            loaded.push((spec.clone(), root, text));
-        }
+fn collect_jsonl_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    if path.is_file() {
+        out.push(path.to_path_buf());
+        return Ok(());
     }
+    if path.is_dir() {
+        let mut entries: Vec<PathBuf> = fs::read_dir(path)
+            .map_err(|e| format!("cannot read dir '{}': {e}", path.display()))?
+            .filter_map(|e| e.ok().map(|d| d.path()))
+            .collect();
+        entries.sort();
+        for p in entries {
+            if p.is_dir() {
+                collect_jsonl_files(&p, out)?;
+            } else if p.extension().is_some_and(|e| e == "jsonl") {
+                out.push(p);
+            }
+        }
+        return Ok(());
+    }
+    Err(format!("rule path '{}' not found", path.display()))
+}
 
-    Ok((loaded, primary))
+fn file_root_str(path: &Path) -> String {
+    path.parent()
+        .map(|d| {
+            let s = d.to_string_lossy().to_string();
+            if s.is_empty() { String::from(".") } else { s }
+        })
+        .unwrap_or_else(|| String::from("."))
+}
+
+fn parse_raw_files(raw_files: &[(String, String)]) -> Result<Canon, Vec<ExertError>> {
+    let owned_roots: Vec<String> = raw_files
+        .iter()
+        .map(|(p, _)| file_root_str(Path::new(p)))
+        .collect();
+    let docs: Vec<SourceDoc<'_>> = raw_files
+        .iter()
+        .zip(owned_roots.iter())
+        .map(|((name, content), root)| SourceDoc {
+            name: name.as_str(),
+            root: root.as_str(),
+            content: content.as_str(),
+        })
+        .collect();
+    Canon::parse_sources(&docs)
+}
+
+/// Thread-safe server state shared across stdio, HTTP, MCP, and Admin Workbench handlers.
+pub struct SessionHub {
+    /// Per-process CSRF token required on mutating `/admin/*` requests.
+    pub csrf_token: String,
+    /// OpenTelemetry ring & exporter hub.
+    pub otel: Arc<OtelHub>,
+    /// Active HTTP worker connection count (bounded by `http.rs`).
+    pub active_conns: AtomicUsize,
+    /// Active SSE stream count (bounded by `http.rs`).
+    pub active_sse: AtomicUsize,
+    canon: RwLock<Canon>,
+    raw_files: RwLock<Vec<(String, String)>>,
+    root_dir: PathBuf,
+    env_path: PathBuf,
+    env_store: RwLock<EnvStore>,
+    upstreams: RwLock<UpstreamPool>,
+    log_levels: Mutex<BTreeMap<String, LogLevel>>,
+    subscriptions: Mutex<BTreeMap<String, BTreeSet<String>>>,
+    cancels: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
+    sse_events: Mutex<VecDeque<(u64, String)>>,
+    next_event_id: AtomicU64,
 }
 
 impl SessionHub {
-    /// Initializes a [`SessionHub`] from the given `-f` file/folder specs (using default sibling `.exert.env`).
-    pub fn open(file_specs: Vec<String>) -> Result<Arc<Self>, Vec<ExertError>> {
-        Self::open_with_env(file_specs, None)
+    /// Opens one or more `.jsonl` files or directories using default `.exert.env` alongside the primary file.
+    pub fn open(files: Vec<String>) -> Result<Arc<Self>, Vec<ExertError>> {
+        Self::open_with_env(files, None)
     }
 
-    /// Initializes a [`SessionHub`] with an optional explicit `--env-file` path override.
+    /// Opens one or more `.jsonl` files or directories with an optional explicit `.exert.env` path.
     pub fn open_with_env(
-        file_specs: Vec<String>,
-        env_override: Option<PathBuf>,
+        files: Vec<String>,
+        env_file: Option<PathBuf>,
     ) -> Result<Arc<Self>, Vec<ExertError>> {
-        let specs = if file_specs.is_empty() {
+        let specs = if files.is_empty() {
             vec![String::from(".exert.jsonl")]
         } else {
-            file_specs
+            files
         };
-        let (loaded, primary_file) = load_files_from_specs(&specs)?;
-        let doc_refs: Vec<SourceDoc<'_>> = loaded
-            .iter()
-            .map(|(name, root, content)| SourceDoc {
-                name,
-                root,
-                content,
-            })
-            .collect();
-        let canon = Canon::parse_sources(&doc_refs)?;
+
+        let mut paths = Vec::new();
+        for spec in &specs {
+            let mut found = Vec::new();
+            collect_jsonl_files(Path::new(spec), &mut found)
+                .map_err(|e| vec![ExertError::new("E_IO", Some(spec.clone()), e)])?;
+            if found.is_empty() {
+                return Err(vec![ExertError::new(
+                    "E_IO",
+                    Some(spec.clone()),
+                    "no .jsonl files found",
+                )]);
+            }
+            paths.extend(found);
+        }
+
+        let mut raw_files = Vec::with_capacity(paths.len());
+        for p in &paths {
+            let content = fs::read_to_string(p).map_err(|e| {
+                vec![ExertError::new(
+                    "E_IO",
+                    Some(p.display().to_string()),
+                    format!("failed reading '{}': {e}", p.display()),
+                )]
+            })?;
+            raw_files.push((p.display().to_string(), content));
+        }
+
+        let canon = parse_raw_files(&raw_files)?;
         canon.validate()?;
 
-        let env_file = env_override.unwrap_or_else(|| EnvStore::default_path_for(&primary_file));
-        let verified_env = EnvStore::load_for_canon(&env_file, &canon)?;
-
-        let mut raw_files = BTreeMap::new();
-        for (name, _, content) in loaded {
-            raw_files.insert(name, content);
-        }
-
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
+        let first_path = &paths[0];
+        let root_dir = first_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let env_path = env_file.unwrap_or_else(|| root_dir.join(".exert.env"));
+        let env_store = EnvStore::load_for_canon(&env_path, &canon)?;
         let upstreams = UpstreamPool::from_canon(&canon);
-        let csrf_token = format!("exert-{:x}-{:x}", std::process::id(), nanos);
 
-        let hub = Arc::new(Self {
-            file_specs: specs,
-            primary_file,
-            env_file,
-            env_store: RwLock::new(Arc::new(verified_env)),
+        let csrf_bytes = generate_session_key();
+        let csrf_token = to_hex(&csrf_bytes[..16]);
+        let otel = OtelHub::from_env();
+        otel.emit_log(
+            SeverityNumber::Info,
+            "exert session hub initialized",
+            vec![
+                KeyValue::str("exert.fingerprint", canon.fingerprint.clone()),
+                KeyValue::int("exert.files", raw_files.len() as i64),
+            ],
+        );
+
+        Ok(Arc::new(Self {
+            csrf_token,
+            otel,
+            active_conns: AtomicUsize::new(0),
+            active_sse: AtomicUsize::new(0),
             canon: RwLock::new(canon),
             raw_files: RwLock::new(raw_files),
+            root_dir,
+            env_path,
+            env_store: RwLock::new(env_store),
             upstreams: RwLock::new(upstreams),
-            csrf_token,
+            log_levels: Mutex::new(BTreeMap::new()),
+            subscriptions: Mutex::new(BTreeMap::new()),
             cancels: Mutex::new(BTreeMap::new()),
-            sessions: Mutex::new(BTreeMap::new()),
-            events: Mutex::new(VecDeque::with_capacity(64)),
+            sse_events: Mutex::new(VecDeque::with_capacity(MAX_SSE_REPLAY)),
             next_event_id: AtomicU64::new(1),
-            next_session_id: AtomicU64::new(1),
-            telemetry: Arc::new(TelemetryHub::from_env()),
-        });
-        hub.ensure_session("stdio");
-        Ok(hub)
+        }))
     }
 
-    /// Returns an atomic snapshot of the verified credential store.
-    pub fn env_snapshot(&self) -> Arc<EnvStore> {
-        Arc::clone(&self.env_store.read().expect("env_store read"))
-    }
-
-    /// Validates a candidate [`Canon`] against `self.env_file` without mutating live hub state.
-    pub fn verify_env_for(&self, candidate: &Canon) -> Result<EnvStore, Vec<ExertError>> {
-        EnvStore::load_for_canon(&self.env_file, candidate)
-    }
-
-    /// Returns a cloned snapshot of the active [`Canon`].
+    /// Returns a cloned snapshot of the active compiled [`Canon`].
     pub fn canon_snapshot(&self) -> Canon {
-        self.canon.read().expect("canon lock").clone()
+        self.canon.read().expect("canon read").clone()
     }
 
-    /// Reloads all configured files + `.exert.env` from disk and broadcasts MCP update notifications.
-    pub fn reload(&self) -> Result<String, Vec<ExertError>> {
-        let (loaded, _) = load_files_from_specs(&self.file_specs)?;
-        let doc_refs: Vec<SourceDoc<'_>> = loaded
-            .iter()
-            .map(|(name, root, content)| SourceDoc {
-                name,
-                root,
-                content,
+    /// Returns all loaded `(path, raw_content)` pairs.
+    pub fn raw_files_snapshot(&self) -> Vec<(String, String)> {
+        self.raw_files.read().expect("raw_files read").clone()
+    }
+
+    /// Returns the root directory used for `/admin/fs` sandboxing.
+    pub fn root_dir(&self) -> &Path {
+        &self.root_dir
+    }
+
+    /// Returns `true` when at least one active `actor` is declared in the canon.
+    pub fn auth_enabled(&self) -> bool {
+        !self.canon.read().expect("canon read").actors.is_empty()
+    }
+
+    /// Checks whether `actor` (or anonymous when auth is disabled) is permitted to perform `action`.
+    pub fn allows_actor(&self, actor: Option<&str>, action: &str) -> bool {
+        let canon = self.canon.read().expect("canon read");
+        if canon.actors.is_empty() {
+            return true;
+        }
+        actor.is_some_and(|a| actor_allows(&canon, a, action))
+    }
+
+    /// Checks whether `actor` may invoke MCP tool `tool` (`mcp:call:<tool>`).
+    pub fn allows_tool(&self, actor: Option<&str>, tool: &str) -> bool {
+        let canon = self.canon.read().expect("canon read");
+        canon.actors.is_empty() || actor.is_some_and(|a| actor_allows_tool(&canon, a, tool))
+    }
+
+    /// Checks whether `actor` may probe FSA `state` (`probe:<state>`).
+    pub fn allows_probe(&self, actor: Option<&str>, state: &str) -> bool {
+        let canon = self.canon.read().expect("canon read");
+        canon.actors.is_empty() || actor.is_some_and(|a| actor_allows_probe(&canon, a, state))
+    }
+
+    /// Checks whether `actor` may step FSA `(state, event)` (`step:<state>:<event>`).
+    pub fn allows_step(&self, actor: Option<&str>, state: &str, event: &str) -> bool {
+        let canon = self.canon.read().expect("canon read");
+        canon.actors.is_empty() || actor.is_some_and(|a| actor_allows_step(&canon, a, state, event))
+    }
+
+    /// Verifies human `actor_id` + `password` via Argon2id and returns `(signed_cookie, roles)`.
+    pub fn authenticate_password(
+        &self,
+        actor_id: &str,
+        password: &str,
+    ) -> Option<(String, Vec<String>)> {
+        let canon = self.canon.read().expect("canon read");
+        let actor = canon.actors.get(actor_id)?;
+        if !actor.is_enabled() {
+            return None;
+        }
+        let kdf_key = actor.kdf_env.as_deref()?;
+        let store = self.env_store.read().expect("env_store read");
+        let phc = store.get(kdf_key)?;
+        if !verify_password(password, phc) {
+            return None;
+        }
+        let sess_key = store.session_key()?;
+        let exp = now_unix_secs().saturating_add(SESSION_TTL_SECS);
+        let signed = sign_session(sess_key, actor_id, exp);
+        Some((signed, actor.roles.clone()))
+    }
+
+    /// Verifies an HMAC session cookie, returning the authenticated `actor_id` if active.
+    pub fn verify_session_cookie(&self, cookie_val: &str) -> Option<String> {
+        let store = self.env_store.read().expect("env_store read");
+        let key = store.session_key()?;
+        let actor_id = verify_session(key, cookie_val, now_unix_secs())?;
+        let canon = self.canon.read().expect("canon read");
+        canon
+            .actors
+            .get(&actor_id)
+            .is_some_and(|a| a.is_enabled())
+            .then_some(actor_id)
+    }
+
+    /// Verifies an `Authorization: Bearer <token>` header against active `token_env` actors.
+    pub fn authenticate_bearer(&self, raw_token: &str) -> Option<String> {
+        let canon = self.canon.read().expect("canon read");
+        let store = self.env_store.read().expect("env_store read");
+        for actor in canon.actors.values().filter(|a| a.is_enabled()) {
+            if let Some(ref env_key) = actor.token_env
+                && let Some(digest) = store.get(env_key)
+                && verify_token(raw_token, digest)
+            {
+                return Some(actor.id.clone());
+            }
+        }
+        None
+    }
+
+    /// Returns assigned roles for `actor_id` if present.
+    pub fn actor_roles(&self, actor_id: &str) -> Vec<String> {
+        self.canon
+            .read()
+            .expect("canon read")
+            .actors
+            .get(actor_id)
+            .map(|a| a.roles.clone())
+            .unwrap_or_default()
+    }
+
+    /// Lists all upstream MCP tools across configured `upstream` rows.
+    pub fn list_upstream_tools(&self) -> Vec<Value> {
+        self.upstreams.read().expect("upstreams read").list_tools()
+    }
+
+    /// Attempts to route a `<up_id>__<tool>` invocation to a configured upstream.
+    pub fn try_call_upstream(
+        &self,
+        full_name: &str,
+        args: &Value,
+    ) -> Option<Result<Value, ExertError>> {
+        self.upstreams
+            .read()
+            .expect("upstreams read")
+            .try_call(full_name, args)
+    }
+
+    /// Atomic CAS multi-file save: validates edited file alongside all sibling `.jsonl` files and `.exert.env` before writing.
+    pub fn save_canon(
+        &self,
+        expected_fp: &str,
+        file_opt: Option<&str>,
+        new_content: &str,
+    ) -> Result<Canon, (u16, Vec<ExertError>)> {
+        let mut raw_guard = self.raw_files.write().expect("raw_files write");
+        let current_fp = self.canon.read().expect("canon read").fingerprint.clone();
+        if expected_fp != current_fp {
+            return Err((
+                409,
+                vec![ExertError::new(
+                    "E_STALE_FINGERPRINT",
+                    None,
+                    format!("fingerprint mismatch: expected '{current_fp}', got '{expected_fp}'"),
+                )],
+            ));
+        }
+
+        let target_idx = match file_opt {
+            None => 0,
+            Some(req_file) => raw_guard
+                .iter()
+                .position(|(p, _)| p == req_file)
+                .ok_or_else(|| {
+                    (
+                        400,
+                        vec![ExertError::new(
+                            "E_UNKNOWN_FILE",
+                            Some(req_file.to_string()),
+                            format!("file '{req_file}' is not loaded in this canon"),
+                        )],
+                    )
+                })?,
+        };
+
+        let mut candidate = raw_guard.clone();
+        candidate[target_idx].1 = new_content.to_string();
+
+        let new_canon = parse_raw_files(&candidate).map_err(|errs| (422, errs))?;
+        new_canon.validate().map_err(|errs| (422, errs))?;
+        let new_env =
+            EnvStore::load_for_canon(&self.env_path, &new_canon).map_err(|errs| (422, errs))?;
+
+        let target_path = candidate[target_idx].0.clone();
+        fs::write(&target_path, new_content).map_err(|e| {
+            (
+                500,
+                vec![ExertError::new(
+                    "E_IO",
+                    Some(target_path.clone()),
+                    format!("failed writing '{target_path}': {e}"),
+                )],
+            )
+        })?;
+
+        let new_fp = new_canon.fingerprint.clone();
+        let new_upstreams = UpstreamPool::from_canon(&new_canon);
+
+        *raw_guard = candidate;
+        *self.canon.write().expect("canon write") = new_canon.clone();
+        *self.env_store.write().expect("env_store write") = new_env;
+        *self.upstreams.write().expect("upstreams write") = new_upstreams;
+        drop(raw_guard);
+
+        self.push_sse_event(
+            json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }).to_string(),
+        );
+        self.push_sse_event(
+            json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/resources/updated",
+                "params": { "uri": format!("exert://file/{target_path}") }
             })
-            .collect();
-        let next = Canon::parse_sources(&doc_refs)?;
-        next.validate()?;
-        let next_env = EnvStore::load_for_canon(&self.env_file, &next)?;
-        let fp = next.fingerprint.clone();
-        *self.env_store.write().expect("env_store write") = Arc::new(next_env);
-        *self.upstreams.write().expect("upstreams write") = UpstreamPool::from_canon(&next);
-        *self.canon.write().expect("canon write") = next;
-        let mut map = self.raw_files.write().expect("raw_files write");
-        map.clear();
-        for (name, _, content) in loaded {
-            map.insert(name, content);
+            .to_string(),
+        );
+        self.otel.emit_log(
+            SeverityNumber::Info,
+            "canon saved and reloaded",
+            vec![
+                KeyValue::str("exert.file", target_path),
+                KeyValue::str("exert.fingerprint", new_fp),
+            ],
+        );
+
+        Ok(new_canon)
+    }
+
+    /// Safely stages AI-authored JSONL rows with `"enabled": false` and strips any `"on_disabled"` waiver.
+    pub fn stage_rows(&self, rows: &[String]) -> Result<(usize, String), Vec<ExertError>> {
+        let mut normalized = Vec::with_capacity(rows.len());
+        let mut errors = Vec::new();
+        for row in rows {
+            match stage_disabled_row(row) {
+                Ok(n) => normalized.push(n),
+                Err(e) => errors.push(e),
+            }
         }
-        drop(map);
+        if !errors.is_empty() {
+            return Err(errors);
+        }
 
-        self.push_event(json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/tools/list_changed"
-        }));
-        self.push_event(json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/resources/list_changed"
-        }));
-        let primary_uri = format!("exert://file/{}", self.primary_file.display());
-        self.push_event(json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/resources/updated",
-            "params": { "uri": primary_uri }
-        }));
-        Ok(fp)
+        let (fp, existing_content) = {
+            let fp = self.canon_snapshot().fingerprint;
+            let raw = self.raw_files.read().expect("raw_files read");
+            let first = raw.first().map(|(_, c)| c.clone()).unwrap_or_default();
+            (fp, first)
+        };
+
+        let mut next = existing_content;
+        if !next.is_empty() && !next.ends_with('\n') {
+            next.push('\n');
+        }
+        for row in &normalized {
+            next.push_str(row);
+            next.push('\n');
+        }
+
+        let saved = self.save_canon(&fp, None, &next).map_err(|(_, e)| e)?;
+        Ok((normalized.len(), saved.fingerprint))
     }
 
-    /// Allocates a new unique HTTP session ID.
-    pub fn create_session(&self) -> String {
-        let n = self.next_session_id.fetch_add(1, Ordering::Relaxed);
-        let id = format!("sess-{}-{n}", std::process::id());
-        self.ensure_session(&id);
-        id
-    }
-
-    /// Ensures a session entry exists for `id`.
-    pub fn ensure_session(&self, id: &str) {
-        let mut map = self.sessions.lock().expect("sessions lock");
-        map.entry(id.to_string()).or_insert_with(|| ClientSession {
-            id: id.to_string(),
-            log_level: LogLevel::Info,
-            subscribed: BTreeSet::new(),
-        });
-    }
-
-    /// Removes a session on `DELETE /mcp`, returning `true` if it existed.
-    pub fn remove_session(&self, id: &str) -> bool {
-        self.sessions
-            .lock()
-            .expect("sessions lock")
-            .remove(id)
-            .is_some()
-    }
-
-    /// Updates a session's minimum log severity.
+    /// Sets the MCP log level threshold for `session_id`.
     pub fn set_log_level(&self, session_id: &str, level: LogLevel) {
-        self.ensure_session(session_id);
-        if let Some(s) = self
-            .sessions
+        self.log_levels
             .lock()
-            .expect("sessions lock")
-            .get_mut(session_id)
-        {
-            s.log_level = level;
-        }
+            .expect("log_levels lock")
+            .insert(session_id.to_string(), level);
     }
 
-    /// Returns whether a log message at `level` should be sent to `session_id`.
+    /// Returns `true` if `level` meets or exceeds `session_id`'s configured log threshold.
     pub fn allows_log(&self, session_id: &str, level: LogLevel) -> bool {
-        self.sessions
-            .lock()
-            .expect("sessions lock")
-            .get(session_id)
-            .is_none_or(|s| level >= s.log_level)
+        let map = self.log_levels.lock().expect("log_levels lock");
+        let min = map.get(session_id).copied().unwrap_or(LogLevel::Info);
+        level >= min
     }
 
-    /// Subscribes `session_id` to `uri`.
-    pub fn subscribe(&self, session_id: &str, uri: String) {
-        self.ensure_session(session_id);
-        if let Some(s) = self
-            .sessions
+    /// Subscribes `session_id` to resource URI updates.
+    pub fn subscribe(&self, session_id: &str, uri: &str) {
+        self.subscriptions
             .lock()
-            .expect("sessions lock")
-            .get_mut(session_id)
-        {
-            s.subscribed.insert(uri);
-        }
+            .expect("subs lock")
+            .entry(session_id.to_string())
+            .or_default()
+            .insert(uri.to_string());
     }
 
-    /// Unsubscribes `session_id` from `uri`.
+    /// Unsubscribes `session_id` from resource URI updates.
     pub fn unsubscribe(&self, session_id: &str, uri: &str) {
-        if let Some(s) = self
-            .sessions
+        if let Some(set) = self
+            .subscriptions
             .lock()
-            .expect("sessions lock")
+            .expect("subs lock")
             .get_mut(session_id)
         {
-            s.subscribed.remove(uri);
+            set.remove(uri);
         }
     }
 
-    /// Registers a cancellation flag for an in-flight JSON-RPC request ID.
-    pub fn register_cancel(&self, req_id: &str) -> Arc<AtomicBool> {
+    /// Registers a cooperative cancellation flag for an in-flight JSON-RPC request ID.
+    pub fn register_cancel(&self, req_key: &str) -> Arc<AtomicBool> {
         let flag = Arc::new(AtomicBool::new(false));
         self.cancels
             .lock()
             .expect("cancels lock")
-            .insert(req_id.to_string(), flag.clone());
+            .insert(req_key.to_string(), Arc::clone(&flag));
         flag
     }
 
-    /// Removes a completed request from the cancellation registry.
-    pub fn clear_cancel(&self, req_id: &str) {
-        self.cancels.lock().expect("cancels lock").remove(req_id);
+    /// Removes a completed request ID from the cancellation table.
+    pub fn clear_cancel(&self, req_key: &str) {
+        self.cancels.lock().expect("cancels lock").remove(req_key);
     }
 
-    /// Signals cancellation for `req_id` (triggered by `notifications/cancelled`).
-    pub fn trigger_cancel(&self, req_id: &str) -> bool {
-        if let Some(flag) = self.cancels.lock().expect("cancels lock").get(req_id) {
+    /// Signals cancellation on `req_key`, returning `true` if an active request matched.
+    pub fn trigger_cancel(&self, req_key: &str) -> bool {
+        if let Some(flag) = self.cancels.lock().expect("cancels lock").get(req_key) {
             flag.store(true, Ordering::Relaxed);
             true
         } else {
@@ -380,24 +528,24 @@ impl SessionHub {
         }
     }
 
-    /// Appends a notification to the 64-item SSE replay ring buffer.
-    pub fn push_event(&self, payload: Value) -> u64 {
+    /// Appends a JSON event payload to the bounded SSE replay ring.
+    pub fn push_sse_event(&self, data: String) -> u64 {
         let id = self.next_event_id.fetch_add(1, Ordering::Relaxed);
-        let mut ring = self.events.lock().expect("events lock");
-        if ring.len() >= 64 {
+        let mut ring = self.sse_events.lock().expect("sse_events lock");
+        if ring.len() >= MAX_SSE_REPLAY {
             ring.pop_front();
         }
-        ring.push_back(SseEvent { id, payload });
+        ring.push_back((id, data));
         id
     }
 
-    /// Returns all buffered SSE events with `id > after_id`.
-    pub fn events_after(&self, after_id: u64) -> Vec<SseEvent> {
-        self.events
+    /// Returns all buffered SSE `(id, payload)` events with `id > after_id`.
+    pub fn replay_sse_since(&self, after_id: u64) -> Vec<(u64, String)> {
+        self.sse_events
             .lock()
-            .expect("events lock")
+            .expect("sse_events lock")
             .iter()
-            .filter(|e| e.id > after_id)
+            .filter(|(id, _)| *id > after_id)
             .cloned()
             .collect()
     }

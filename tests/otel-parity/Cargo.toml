@@ -1,0 +1,10 @@
+[package]
+name = "exert-otel-parity"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dev-dependencies]
+exert = { path = "../..", default-features = false, features = ["otel-core"] }
+opentelemetry-proto = { version = "0.31", default-features = false, features = ["gen-tonic-messages", "trace", "logs", "metrics"] }
+serde_json = "1.0"

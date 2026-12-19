@@ -1,561 +1,623 @@
-//! Exert v0.5.0 CLI — pure JSON/NDJSON rule evaluator and FSA orchestrator.
+//! Exert v0.6.0 CLI entrypoint (`exert`, `exert conv`, `exert serve`, `exert auth`).
 
-#![forbid(unsafe_code)]
-
+use exert::bitset::FilterExpr;
 use exert::canon::{Canon, SourceDoc};
 use exert::fsa::Session;
 use exert::model::{Envelope, ExertError};
-use exert::runner::run_session;
-use serde_json::{Value, json};
+#[cfg(feature = "otel")]
+use exert::otel::OtelHub;
+use exert::runner::run_session_jobs;
+#[cfg(feature = "otel")]
+use exert::runner::run_session_traced;
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-struct Cli {
-    files: Vec<String>,
-    out: Option<PathBuf>,
-    data: Option<String>,
-    state: Option<String>,
-    event: Option<String>,
-    dry_run: bool,
-    no_exec: bool,
-    targets: Vec<String>,
-}
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-fn print_help() {
-    println!(
-        "exert {}\n\nUsage:\n  exert [OPTIONS] [ID...]\n  exert conv [OPTIONS] --to <FMT>\n  exert serve [OPTIONS]\n  exert auth <session|passwd|token> [ACTOR] --env <ENV_KEY> [--env-file <PATH>]\n\nOptions:\n  -f, --file <PATH>       Canon file, folder of *.jsonl, or '-' for stdin [default: .exert.jsonl]\n  -o, --out <PATH>        Write JSON/NDJSON output to file instead of stdout\n  -d, --data <JSON|PATH>  Input bindings as inline JSON, .json file, or .jsonl batch\n  -s, --state <STATE>     Current FSA state (omit -e to probe all outgoing transitions)\n  -e, --event <EVENT>     FSA event to fire from --state\n      --dry-run           With --state and --event: evaluate Phase 1 gates only\n  -n, --no-exec           Validate schema, IDs, DAG cycles, and FSA topology only\n  -h, --help              Print help\n  -V, --version           Print version",
-        env!("CARGO_PKG_VERSION")
-    );
-}
+const HELP_ROOT: &str = "\
+exert — Deterministic DAG rule engine, two-phase FSA orchestrator, OTLP tee & MCP gateway
 
-fn parse_cli(raw: &[String]) -> Result<Option<Cli>, String> {
-    if let Some(first) = raw.first().map(String::as_str)
-        && matches!(first, "conv" | "serve" | "auth")
-    {
-        return Err(format!(
-            "subcommand '{first}' is not compiled in this build (enable 'conv' or 'mcp' feature)"
-        ));
+Usage:
+  exert [OPTIONS] [ID...]
+  exert conv [OPTIONS]
+  exert serve [OPTIONS]
+  exert auth <session|passwd|token> [OPTIONS]
+
+Options:
+  -f, --file <path>      Rule .jsonl file, directory, or '-' for stdin (repeatable, default: .exert.jsonl)
+  -d, --data <arg>       Facts as JSON string, .json/.jsonl file path, or '-' for stdin
+  -F, --filter <expr>    Filter gates/tools by tag or meta (e.g. speed=fast, stack=rust,web, @kind=gate)
+  -j, --jobs <N>         Max concurrent subprocesses per Kahn wave (default: 1, 0 = CPU cores)
+  -s, --state <name>     Current FSA state (probe outgoing edges if -e omitted)
+  -e, --event <name>     Event to trigger from -s (runs Phase-1 gates + Phase-2 effects)
+  --dry-run              With -s and -e, evaluate Phase-1 gates only (skip Phase-2 effects)
+  -n, --validate         Static schema, tag, ACL, DAG & FSA validation only (0 execution)
+  -o, --out <path>       Write output JSON envelope to file instead of stdout
+  -V, --version          Print version
+  -h, --help             Show this help
+
+Exit Codes:
+  0  Success / valid / passable
+  1  Gate failed / transition blocked / invalid canon
+  2  CLI usage or I/O error";
+
+#[cfg(feature = "conv")]
+const HELP_CONV: &str = "\
+exert conv — Bidirectional workflow transducer (BPMN, DMN, CMMN, ASL, GitHub Actions <-> Exert)
+
+Usage:
+  exert conv [-f <file|->] [--from <fmt>] --to <fmt> [--sort] [-o <file>]
+
+Formats: exert | bpmn | dmn | cmmn | asl | gha";
+
+#[cfg(feature = "mcp")]
+const HELP_SERVE: &str = "\
+exert serve — MCP 2025-11-25 server (stdio / Streamable HTTP) & embedded Admin Workbench
+
+Usage:
+  exert serve [--stdio] [--http] [-p <port>] [-f <path>]... [--env-file <path>]";
+
+#[cfg(feature = "mcp")]
+const HELP_AUTH: &str = "\
+exert auth — Provision credentials in gitignored 0600 .exert.env
+
+Usage:
+  exert auth session --env <ENV_KEY> [--env-file <path>]
+  exert auth passwd <actor_id> --env <ENV_KEY> [--password-stdin] [--env-file <path>]
+  exert auth token <actor_id> --env <ENV_KEY> [--env-file <path>]";
+
+fn emit_out(out_path: Option<&str>, text: &str) -> Result<(), String> {
+    if let Some(p) = out_path {
+        fs::write(p, format!("{text}\n")).map_err(|e| format!("failed to write '{p}': {e}"))
+    } else {
+        println!("{text}");
+        Ok(())
     }
+}
 
-    let mut cli = Cli {
-        files: Vec::new(),
-        out: None,
-        data: None,
-        state: None,
-        event: None,
-        dry_run: false,
-        no_exec: false,
-        targets: Vec::new(),
+fn emit_err(code: &str, msg: impl Into<String>, exit: u8) -> ExitCode {
+    let env = Envelope::err(vec![ExertError::new(code, None, msg)]);
+    println!("{}", serde_json::to_string(&env).unwrap_or_default());
+    ExitCode::from(exit)
+}
+
+fn collect_jsonl_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    if path.is_file() {
+        out.push(path.to_path_buf());
+        return Ok(());
+    }
+    if path.is_dir() {
+        let mut entries: Vec<PathBuf> = fs::read_dir(path)
+            .map_err(|e| format!("cannot read dir '{}': {e}", path.display()))?
+            .filter_map(|e| e.ok().map(|d| d.path()))
+            .collect();
+        entries.sort();
+        for p in entries {
+            if p.is_dir() {
+                collect_jsonl_files(&p, out)?;
+            } else if p.extension().is_some_and(|e| e == "jsonl") {
+                out.push(p);
+            }
+        }
+        return Ok(());
+    }
+    Err(format!("rule path '{}' not found", path.display()))
+}
+
+fn load_canon(file_args: &[String]) -> Result<Canon, Vec<ExertError>> {
+    let specs: Vec<String> = if file_args.is_empty() {
+        vec![String::from(".exert.jsonl")]
+    } else {
+        file_args.to_vec()
     };
 
-    let mut i = 0;
-    while i < raw.len() {
-        match raw[i].as_str() {
-            "-h" | "--help" => {
-                print_help();
-                return Ok(None);
-            }
-            "-V" | "--version" => {
-                println!("exert {}", env!("CARGO_PKG_VERSION"));
-                return Ok(None);
-            }
-            "-f" | "--file" => {
-                i += 1;
-                cli.files.push(
-                    raw.get(i)
-                        .cloned()
-                        .ok_or_else(|| "expected path after -f/--file".to_string())?,
-                );
-            }
-            "-o" | "--out" => {
-                i += 1;
-                cli.out = Some(PathBuf::from(
-                    raw.get(i)
-                        .cloned()
-                        .ok_or_else(|| "expected path after -o/--out".to_string())?,
-                ));
-            }
-            "-d" | "--data" => {
-                i += 1;
-                cli.data = Some(
-                    raw.get(i)
-                        .cloned()
-                        .ok_or_else(|| "expected JSON or path after -d/--data".to_string())?,
-                );
-            }
-            "-s" | "--state" => {
-                i += 1;
-                cli.state = Some(
-                    raw.get(i)
-                        .cloned()
-                        .ok_or_else(|| "expected state after -s/--state".to_string())?,
-                );
-            }
-            "-e" | "--event" => {
-                i += 1;
-                cli.event = Some(
-                    raw.get(i)
-                        .cloned()
-                        .ok_or_else(|| "expected event after -e/--event".to_string())?,
-                );
-            }
-            "--dry-run" => cli.dry_run = true,
-            "-n" | "--no-exec" => cli.no_exec = true,
-            flag if flag.starts_with('-') => {
-                return Err(format!("unknown flag '{flag}'"));
-            }
-            id => cli.targets.push(id.to_string()),
-        }
-        i += 1;
-    }
-
-    if cli.dry_run && (cli.state.is_none() || cli.event.is_none()) {
-        return Err("--dry-run requires both --state and --event".to_string());
-    }
-    if cli.event.is_some() && cli.state.is_none() {
-        return Err("--event requires --state".to_string());
-    }
-    if cli.files.is_empty() {
-        cli.files.push(String::from(".exert.jsonl"));
-    }
-    Ok(Some(cli))
-}
-
-fn load_canon_docs(files: &[String]) -> Result<Vec<(String, String, String)>, ExertError> {
-    let mut loaded = Vec::new();
-    for spec in files {
+    let mut owned: Vec<(String, String, String)> = Vec::new();
+    for spec in specs {
         if spec == "-" {
             let mut buf = String::new();
             io::stdin()
                 .read_to_string(&mut buf)
-                .map_err(|e| ExertError::new("E_IO", Some("stdin".into()), e.to_string()))?;
-            loaded.push((String::from("stdin"), String::from("."), buf));
+                .map_err(|e| vec![ExertError::new("E_IO", None, format!("stdin read: {e}"))])?;
+            owned.push((String::from("stdin"), String::from("."), buf));
             continue;
         }
-        let path = Path::new(spec);
-        if path.is_dir() {
-            let mut entries: Vec<PathBuf> = fs::read_dir(path)
-                .map_err(|e| ExertError::new("E_IO", Some(spec.clone()), e.to_string()))?
-                .filter_map(Result::ok)
-                .map(|e| e.path())
-                .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("jsonl"))
-                .collect();
-            entries.sort();
-            for p in entries {
-                let text = fs::read_to_string(&p).map_err(|e| {
-                    ExertError::new("E_IO", Some(p.display().to_string()), e.to_string())
-                })?;
-                let root = p
-                    .parent()
-                    .filter(|d| !d.as_os_str().is_empty())
-                    .unwrap_or_else(|| Path::new("."))
-                    .to_string_lossy()
-                    .into_owned();
-                loaded.push((p.display().to_string(), root, text));
-            }
-        } else {
-            let text = fs::read_to_string(path)
-                .map_err(|e| ExertError::new("E_IO", Some(spec.clone()), e.to_string()))?;
-            let root = path
+        let mut paths = Vec::new();
+        collect_jsonl_files(Path::new(&spec), &mut paths)
+            .map_err(|e| vec![ExertError::new("E_IO", Some(spec.clone()), e)])?;
+        if paths.is_empty() {
+            return Err(vec![ExertError::new(
+                "E_IO",
+                Some(spec),
+                "no .jsonl files found in directory",
+            )]);
+        }
+        for p in paths {
+            let text = fs::read_to_string(&p).map_err(|e| {
+                vec![ExertError::new(
+                    "E_IO",
+                    Some(p.display().to_string()),
+                    format!("failed to read '{}': {e}", p.display()),
+                )]
+            })?;
+            let root = p
                 .parent()
-                .filter(|d| !d.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."))
-                .to_string_lossy()
-                .into_owned();
-            loaded.push((spec.clone(), root, text));
+                .map(|d| {
+                    let s = d.to_string_lossy().to_string();
+                    if s.is_empty() { String::from(".") } else { s }
+                })
+                .unwrap_or_else(|| String::from("."));
+            owned.push((p.display().to_string(), root, text));
         }
     }
-    Ok(loaded)
+
+    let docs: Vec<SourceDoc<'_>> = owned
+        .iter()
+        .map(|(name, root, content)| SourceDoc {
+            name: name.as_str(),
+            root: root.as_str(),
+            content: content.as_str(),
+        })
+        .collect();
+    Canon::parse_sources(&docs)
 }
 
-fn parse_fact_object(raw: &str) -> Result<BTreeMap<String, Value>, ExertError> {
-    let val: Value = serde_json::from_str(raw.trim())
-        .map_err(|e| ExertError::new("E_DATA_JSON", None, format!("invalid facts JSON: {e}")))?;
+fn parse_fact_obj(raw: &str) -> Result<BTreeMap<String, Value>, String> {
+    let val: Value =
+        serde_json::from_str(raw.trim()).map_err(|e| format!("invalid facts JSON: {e}"))?;
     let Some(obj) = val.as_object() else {
-        return Err(ExertError::new(
-            "E_DATA_JSON",
-            None,
-            "input facts must be a JSON object",
-        ));
+        return Err(String::from("facts payload must be a JSON object"));
     };
     Ok(obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
 }
 
-fn load_fact_batches(cli: &Cli) -> Result<Vec<BTreeMap<String, Value>>, ExertError> {
-    if let Some(spec) = &cli.data {
-        let trimmed = spec.trim();
-        if trimmed.starts_with('{') {
-            return Ok(vec![parse_fact_object(trimmed)?]);
-        }
-        let path = Path::new(trimmed);
-        let raw = fs::read_to_string(path)
-            .map_err(|e| ExertError::new("E_IO", Some(trimmed.into()), e.to_string()))?;
-        if path.extension().and_then(|s| s.to_str()) == Some("jsonl") {
-            let mut batch = Vec::new();
-            for line in raw.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                batch.push(parse_fact_object(line)?);
-            }
-            return Ok(batch);
-        }
-        return Ok(vec![parse_fact_object(&raw)?]);
-    }
+fn load_fact_batches(data_arg: Option<&str>) -> Result<Vec<BTreeMap<String, Value>>, String> {
+    let Some(raw) = data_arg else {
+        return Ok(vec![BTreeMap::new()]);
+    };
 
-    let stdin_is_rules = cli.files.iter().any(|f| f == "-");
-    if !stdin_is_rules && !io::stdin().is_terminal() {
-        let mut raw = String::new();
+    if raw == "-" {
+        let mut buf = String::new();
         io::stdin()
-            .read_to_string(&mut raw)
-            .map_err(|e| ExertError::new("E_IO", Some("stdin".into()), e.to_string()))?;
-        let trimmed = raw.trim();
+            .read_to_string(&mut buf)
+            .map_err(|e| format!("failed reading facts from stdin: {e}"))?;
+        let trimmed = buf.trim();
         if trimmed.is_empty() {
             return Ok(vec![BTreeMap::new()]);
         }
-        if let Ok(single) = parse_fact_object(trimmed) {
-            return Ok(vec![single]);
+        let mut rows = Vec::new();
+        for line in trimmed.lines().filter(|l| !l.trim().is_empty()) {
+            rows.push(parse_fact_obj(line)?);
         }
-        let mut batch = Vec::new();
-        for line in trimmed.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            batch.push(parse_fact_object(line)?);
-        }
-        return Ok(batch);
+        return Ok(rows);
     }
 
-    Ok(vec![BTreeMap::new()])
+    let path = Path::new(raw);
+    if path.is_file() {
+        let text =
+            fs::read_to_string(path).map_err(|e| format!("cannot read data file '{raw}': {e}"))?;
+        if path.extension().is_some_and(|e| e == "jsonl") {
+            let mut rows = Vec::new();
+            for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                rows.push(parse_fact_obj(line)?);
+            }
+            if rows.is_empty() {
+                rows.push(BTreeMap::new());
+            }
+            return Ok(rows);
+        }
+        return Ok(vec![parse_fact_obj(&text)?]);
+    }
+    Ok(vec![parse_fact_obj(raw)?])
 }
 
-fn write_output(out_path: Option<&Path>, lines: &[String]) -> io::Result<()> {
-    let body = format!("{}\n", lines.join("\n"));
-    match out_path {
-        Some(p) => fs::write(p, body),
-        None => {
-            let mut stdout = io::stdout().lock();
-            stdout.write_all(body.as_bytes())?;
-            stdout.flush()
+#[cfg(feature = "conv")]
+fn run_conv_cli(args: &[String]) -> ExitCode {
+    use exert::conv::{Format, transduce};
+
+    let mut file: Option<String> = None;
+    let mut from: Option<Format> = None;
+    let mut to: Option<Format> = None;
+    let mut out_path: Option<String> = None;
+    let mut sort = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                println!("{HELP_CONV}");
+                return ExitCode::SUCCESS;
+            }
+            "-f" | "--file" => {
+                i += 1;
+                file = args.get(i).cloned();
+            }
+            "--from" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    return emit_err("E_CLI", "--from requires a format", 2);
+                };
+                match Format::parse(v) {
+                    Some(fmt) => from = Some(fmt),
+                    None => return emit_err("E_CLI", format!("unknown --from format '{v}'"), 2),
+                }
+            }
+            "--to" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    return emit_err("E_CLI", "--to requires a format", 2);
+                };
+                match Format::parse(v) {
+                    Some(fmt) => to = Some(fmt),
+                    None => return emit_err("E_CLI", format!("unknown --to format '{v}'"), 2),
+                }
+            }
+            "--sort" => sort = true,
+            "-o" | "--out" => {
+                i += 1;
+                out_path = args.get(i).cloned();
+            }
+            other => return emit_err("E_CLI", format!("unknown conv flag '{other}'"), 2),
+        }
+        i += 1;
+    }
+
+    let Some(to_fmt) = to else {
+        return emit_err("E_CLI", "exert conv requires --to <format>", 2);
+    };
+
+    let input = match file.as_deref() {
+        None | Some("-") => {
+            let mut s = String::new();
+            if let Err(e) = io::stdin().read_to_string(&mut s) {
+                return emit_err("E_IO", format!("stdin read: {e}"), 2);
+            }
+            s
+        }
+        Some(p) => match fs::read_to_string(p) {
+            Ok(s) => s,
+            Err(e) => return emit_err("E_IO", format!("cannot read '{p}': {e}"), 2),
+        },
+    };
+
+    match transduce(&input, from, to_fmt) {
+        Ok(mut output) => {
+            if sort && matches!(to_fmt, Format::Exert) {
+                let mut lines: Vec<&str> =
+                    output.lines().filter(|l| !l.trim().is_empty()).collect();
+                let mut meta_lines = Vec::new();
+                let mut body_lines = Vec::new();
+                for l in lines.drain(..) {
+                    if l.contains("\"kind\":\"meta\"") {
+                        meta_lines.push(l);
+                    } else {
+                        body_lines.push(l);
+                    }
+                }
+                body_lines.sort_unstable();
+                meta_lines.extend(body_lines);
+                output = meta_lines.join("\n");
+            }
+            if let Err(e) = emit_out(out_path.as_deref(), output.trim_end()) {
+                return emit_err("E_IO", e, 2);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            let env = Envelope::err(vec![e]);
+            println!("{}", serde_json::to_string(&env).unwrap_or_default());
+            ExitCode::from(1)
         }
     }
 }
 
-fn emit_err(out: Option<&Path>, errors: Vec<ExertError>, code: u8) -> ExitCode {
-    let line = serde_json::to_string(&Envelope::err(errors)).unwrap_or_default();
-    let _ = write_output(out, &[line]);
-    ExitCode::from(code)
+#[cfg(feature = "mcp")]
+fn run_serve_cli(args: &[String]) -> ExitCode {
+    use exert::serve::{ServeConfig, run_serve};
+
+    let mut cfg = ServeConfig {
+        files: Vec::new(),
+        stdio: false,
+        http: false,
+        port: None,
+        env_file: None,
+    };
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                println!("{HELP_SERVE}");
+                return ExitCode::SUCCESS;
+            }
+            "--stdio" => cfg.stdio = true,
+            "--http" => cfg.http = true,
+            "-p" | "--port" => {
+                i += 1;
+                let Some(p) = args.get(i).and_then(|s| s.parse::<u16>().ok()) else {
+                    return emit_err("E_CLI", "-p/--port requires a valid u16 port", 2);
+                };
+                cfg.port = Some(p);
+                cfg.http = true;
+            }
+            "-f" | "--file" => {
+                i += 1;
+                let Some(f) = args.get(i) else {
+                    return emit_err("E_CLI", "-f requires a path", 2);
+                };
+                cfg.files.push(f.clone());
+            }
+            "--env-file" => {
+                i += 1;
+                let Some(ef) = args.get(i) else {
+                    return emit_err("E_CLI", "--env-file requires a path", 2);
+                };
+                cfg.env_file = Some(ef.clone());
+            }
+            other => return emit_err("E_CLI", format!("unknown serve flag '{other}'"), 2),
+        }
+        i += 1;
+    }
+
+    if !cfg.stdio && !cfg.http {
+        cfg.stdio = true;
+    }
+    if cfg.files.is_empty() {
+        cfg.files.push(String::from(".exert.jsonl"));
+    }
+
+    match run_serve(cfg) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(errs) => {
+            let env = Envelope::err(errs);
+            println!("{}", serde_json::to_string(&env).unwrap_or_default());
+            ExitCode::from(1)
+        }
+    }
+}
+
+#[cfg(feature = "mcp")]
+fn run_auth_cmd(args: &[String]) -> ExitCode {
+    if args.first().is_some_and(|a| a == "-h" || a == "--help") {
+        println!("{HELP_AUTH}");
+        return ExitCode::SUCCESS;
+    }
+    let (line, ok) = exert::serve::format_auth_envelope(exert::serve::run_auth_cli(args));
+    println!("{line}");
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    }
+}
+
+fn resolve_jobs(raw: usize) -> usize {
+    if raw == 0 {
+        std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(1)
+            .max(1)
+    } else {
+        raw
+    }
 }
 
 fn main() -> ExitCode {
-    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args().skip(1).collect();
 
-    #[cfg(feature = "mcp")]
-    if raw.first().map(String::as_str) == Some("auth") {
-        if raw.get(1).is_some_and(|a| a == "-h" || a == "--help") {
-            println!(
-                "Usage:\n  exert auth session --env <ENV_KEY> [--env-file <PATH>]\n  exert auth passwd <ACTOR_ID> --env <ENV_KEY> --password-stdin [--env-file <PATH>]\n  exert auth token <ACTOR_ID> --env <ENV_KEY> [--env-file <PATH>]"
-            );
-            return ExitCode::SUCCESS;
+    if let Some(first) = args.first() {
+        match first.as_str() {
+            "-h" | "--help" => {
+                println!("{HELP_ROOT}");
+                return ExitCode::SUCCESS;
+            }
+            "-V" | "--version" => {
+                println!("exert {VERSION}");
+                return ExitCode::SUCCESS;
+            }
+            #[cfg(feature = "conv")]
+            "conv" => return run_conv_cli(&args[1..]),
+            #[cfg(feature = "mcp")]
+            "serve" => return run_serve_cli(&args[1..]),
+            #[cfg(feature = "mcp")]
+            "auth" => return run_auth_cmd(&args[1..]),
+            _ => {}
         }
-        let (line, ok) = exert::serve::format_auth_envelope(exert::serve::run_auth_cli(&raw[1..]));
-        let _ = write_output(None, &[line]);
+    }
+
+    let mut files: Vec<String> = Vec::new();
+    let mut data_arg: Option<String> = None;
+    let mut raw_filters: Vec<String> = Vec::new();
+    let mut jobs: usize = 1;
+    let mut state: Option<String> = None;
+    let mut event: Option<String> = None;
+    let mut dry_run = false;
+    let mut validate_only = false;
+    let mut out_path: Option<String> = None;
+    let mut targets: Vec<String> = Vec::new();
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                println!("{HELP_ROOT}");
+                return ExitCode::SUCCESS;
+            }
+            "-V" | "--version" => {
+                println!("exert {VERSION}");
+                return ExitCode::SUCCESS;
+            }
+            "-f" | "--file" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    return emit_err("E_CLI", "-f requires a path", 2);
+                };
+                files.push(v.clone());
+            }
+            "-d" | "--data" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    return emit_err("E_CLI", "-d requires JSON, file path, or '-'", 2);
+                };
+                data_arg = Some(v.clone());
+            }
+            "-F" | "--filter" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    return emit_err("E_CLI", "-F/--filter requires a key=value expression", 2);
+                };
+                raw_filters.push(v.clone());
+            }
+            "-j" | "--jobs" => {
+                i += 1;
+                let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) else {
+                    return emit_err("E_CLI", "-j/--jobs requires a non-negative integer", 2);
+                };
+                jobs = v;
+            }
+            "-s" | "--state" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    return emit_err("E_CLI", "-s requires a state name", 2);
+                };
+                state = Some(v.clone());
+            }
+            "-e" | "--event" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    return emit_err("E_CLI", "-e requires an event name", 2);
+                };
+                event = Some(v.clone());
+            }
+            "--dry-run" => dry_run = true,
+            "-n" | "--validate" => validate_only = true,
+            "-o" | "--out" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    return emit_err("E_CLI", "-o requires a file path", 2);
+                };
+                out_path = Some(v.clone());
+            }
+            flag if flag.starts_with('-') => {
+                return emit_err("E_CLI", format!("unknown flag '{flag}'"), 2);
+            }
+            id => targets.push(id.to_string()),
+        }
+        i += 1;
+    }
+
+    if dry_run && (state.is_none() || event.is_none()) {
+        return emit_err(
+            "E_CLI",
+            "--dry-run requires both -s <state> and -e <event>",
+            2,
+        );
+    }
+    if event.is_some() && state.is_none() {
+        return emit_err("E_CLI", "-e <event> requires -s <state>", 2);
+    }
+
+    let mut filters = Vec::new();
+    for raw_f in &raw_filters {
+        match FilterExpr::parse(raw_f) {
+            Ok(f) => filters.push(f),
+            Err(e) => {
+                let env = Envelope::err(vec![e]);
+                println!("{}", serde_json::to_string(&env).unwrap_or_default());
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    let canon = match load_canon(&files) {
+        Ok(c) => c,
+        Err(errs) => {
+            let env = Envelope::err(errs);
+            println!("{}", serde_json::to_string(&env).unwrap_or_default());
+            return ExitCode::from(1);
+        }
+    };
+
+    if validate_only {
+        let env = match canon.validate() {
+            Ok(rep) => Envelope::ok(serde_json::to_value(rep).unwrap_or(Value::Null)),
+            Err(errs) => Envelope::err(errs),
+        };
+        let ok = env.is_ok();
+        let txt = serde_json::to_string(&env).unwrap_or_default();
+        if let Err(e) = emit_out(out_path.as_deref(), &txt) {
+            return emit_err("E_IO", e, 2);
+        }
         return if ok {
             ExitCode::SUCCESS
         } else {
-            ExitCode::from(2)
+            ExitCode::from(1)
         };
     }
 
-    #[cfg(feature = "mcp")]
-    if raw.first().map(String::as_str) == Some("serve") {
-        let mut files = Vec::new();
-        let mut env_file = None;
-        let mut http = false;
-        let mut stdio = false;
-        let mut port = None;
-        let mut i = 1;
-        while i < raw.len() {
-            match raw[i].as_str() {
-                "-h" | "--help" => {
-                    println!(
-                        "Usage: exert serve [--http | --stdio] [-p, --port <PORT>] [-f, --file <PATH>...] [--env-file <PATH>]"
-                    );
-                    return ExitCode::SUCCESS;
-                }
-                "--http" => http = true,
-                "--stdio" => stdio = true,
-                "--env-file" => {
-                    i += 1;
-                    match raw.get(i) {
-                        Some(p) => env_file = Some(PathBuf::from(p)),
-                        None => {
-                            return emit_err(
-                                None,
-                                vec![ExertError::new(
-                                    "E_CLI",
-                                    None,
-                                    "expected path after --env-file",
-                                )],
-                                2,
-                            );
-                        }
-                    }
-                }
-                "-p" | "--port" => {
-                    i += 1;
-                    match raw.get(i).and_then(|s| s.parse::<u16>().ok()) {
-                        Some(p) => port = Some(p),
-                        None => {
-                            return emit_err(
-                                None,
-                                vec![ExertError::new(
-                                    "E_CLI",
-                                    None,
-                                    "expected port number after -p/--port",
-                                )],
-                                2,
-                            );
-                        }
-                    }
-                }
-                "-f" | "--file" => {
-                    i += 1;
-                    match raw.get(i) {
-                        Some(f) => files.push(f.clone()),
-                        None => {
-                            return emit_err(
-                                None,
-                                vec![ExertError::new(
-                                    "E_CLI",
-                                    None,
-                                    "expected path after -f/--file",
-                                )],
-                                2,
-                            );
-                        }
-                    }
-                }
-                flag => {
-                    return emit_err(
-                        None,
-                        vec![ExertError::new(
-                            "E_CLI",
-                            None,
-                            format!("unknown serve flag '{flag}'"),
-                        )],
-                        2,
-                    );
-                }
-            }
-            i += 1;
-        }
-        let cfg = exert::serve::ServeConfig {
-            files,
-            env_file,
-            http,
-            stdio,
-            port,
-        };
-        return match exert::serve::run_serve(cfg) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(msg) => {
-                eprintln!("{msg}");
-                ExitCode::from(1)
-            }
-        };
-    }
-
-    #[cfg(feature = "conv")]
-    if raw.first().map(String::as_str) == Some("conv") {
-        let mut file: Option<String> = None;
-        let mut out: Option<PathBuf> = None;
-        let mut from_fmt: Option<exert::conv::Format> = None;
-        let mut to_fmt: Option<exert::conv::Format> = None;
-        let mut i = 1;
-        while i < raw.len() {
-            match raw[i].as_str() {
-                "-h" | "--help" => {
-                    println!(
-                        "Usage: exert conv [-f, --file <PATH|->] [--from <FMT>] --to <FMT> [-o, --out <PATH>]\nFormats: exert | bpmn | dmn | cmmn | asl | gha"
-                    );
-                    return ExitCode::SUCCESS;
-                }
-                "-f" | "--file" => {
-                    i += 1;
-                    file = raw.get(i).cloned();
-                }
-                "-o" | "--out" => {
-                    i += 1;
-                    out = raw.get(i).map(PathBuf::from);
-                }
-                "--from" => {
-                    i += 1;
-                    match raw.get(i).and_then(|s| exert::conv::Format::parse(s)) {
-                        Some(f) => from_fmt = Some(f),
-                        None => {
-                            return emit_err(
-                                out.as_deref(),
-                                vec![ExertError::new(
-                                    "E_CLI",
-                                    None,
-                                    "invalid or missing --from format",
-                                )],
-                                2,
-                            );
-                        }
-                    }
-                }
-                "--to" => {
-                    i += 1;
-                    match raw.get(i).and_then(|s| exert::conv::Format::parse(s)) {
-                        Some(f) => to_fmt = Some(f),
-                        None => {
-                            return emit_err(
-                                out.as_deref(),
-                                vec![ExertError::new(
-                                    "E_CLI",
-                                    None,
-                                    "invalid or missing --to format",
-                                )],
-                                2,
-                            );
-                        }
-                    }
-                }
-                flag => {
-                    return emit_err(
-                        out.as_deref(),
-                        vec![ExertError::new(
-                            "E_CLI",
-                            None,
-                            format!("unknown conv flag '{flag}'"),
-                        )],
-                        2,
-                    );
-                }
-            }
-            i += 1;
-        }
-        let Some(target) = to_fmt else {
-            return emit_err(
-                out.as_deref(),
-                vec![ExertError::new(
-                    "E_CLI",
-                    None,
-                    "exert conv requires --to <FMT>",
-                )],
-                2,
-            );
-        };
-        let input = match file.as_deref() {
-            None | Some("-") => {
-                let mut buf = String::new();
-                if let Err(e) = io::stdin().read_to_string(&mut buf) {
-                    return emit_err(
-                        out.as_deref(),
-                        vec![ExertError::new("E_IO", None, e.to_string())],
-                        2,
-                    );
-                }
-                buf
-            }
-            Some(path) => match fs::read_to_string(path) {
-                Ok(s) => s,
-                Err(e) => {
-                    return emit_err(
-                        out.as_deref(),
-                        vec![ExertError::new(
-                            "E_IO",
-                            Some(path.to_string()),
-                            e.to_string(),
-                        )],
-                        2,
-                    );
-                }
-            },
-        };
-        return match exert::conv::transduce(&input, from_fmt, target) {
-            Ok(rendered) => {
-                let res = match out.as_deref() {
-                    Some(p) => fs::write(p, rendered),
-                    None => {
-                        let mut stdout = io::stdout().lock();
-                        stdout
-                            .write_all(rendered.as_bytes())
-                            .and_then(|()| stdout.flush())
-                    }
-                };
-                match res {
-                    Ok(()) => ExitCode::SUCCESS,
-                    Err(e) => {
-                        eprintln!("exert conv: write failed: {e}");
-                        ExitCode::from(1)
-                    }
-                }
-            }
-            Err(err) => emit_err(out.as_deref(), vec![err], 2),
-        };
-    }
-
-    let cli = match parse_cli(&raw) {
-        Ok(Some(c)) => c,
-        Ok(None) => return ExitCode::SUCCESS,
-        Err(msg) => return emit_err(None, vec![ExertError::new("E_CLI", None, msg)], 2),
-    };
-
-    let raw_docs = match load_canon_docs(&cli.files) {
-        Ok(d) => d,
-        Err(e) => return emit_err(cli.out.as_deref(), vec![e], 2),
-    };
-    let doc_refs: Vec<SourceDoc<'_>> = raw_docs
-        .iter()
-        .map(|(name, root, content)| SourceDoc {
-            name,
-            root,
-            content,
-        })
-        .collect();
-    let canon = match Canon::parse_sources(&doc_refs) {
-        Ok(c) => c,
-        Err(errs) => return emit_err(cli.out.as_deref(), errs, 2),
-    };
-
-    if cli.no_exec {
-        return match canon.validate() {
-            Ok(rep) => {
-                let line = serde_json::to_string(&Envelope::ok(json!(rep))).unwrap_or_default();
-                let _ = write_output(cli.out.as_deref(), &[line]);
-                ExitCode::SUCCESS
-            }
-            Err(errs) => emit_err(cli.out.as_deref(), errs, 2),
-        };
-    }
-
-    let batches = match load_fact_batches(&cli) {
+    let batches = match load_fact_batches(data_arg.as_deref()) {
         Ok(b) => b,
-        Err(e) => return emit_err(cli.out.as_deref(), vec![e], 2),
+        Err(e) => return emit_err("E_DATA", e, 2),
     };
 
-    let mut out_lines = Vec::with_capacity(batches.len());
-    let mut any_failed = false;
+    let worker_count = resolve_jobs(jobs);
+
+    #[cfg(feature = "otel")]
+    let otel_hub = if std::env::var("EXERT_OTEL_FILE")
+        .ok()
+        .is_some_and(|s| !s.trim().is_empty())
+        || std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
+            .ok()
+            .is_some_and(|s| !s.trim().is_empty())
+    {
+        Some(OtelHub::from_env())
+    } else {
+        None
+    };
+
+    let mut all_ok = true;
+    let mut lines = Vec::with_capacity(batches.len());
 
     for facts in batches {
-        let sess = match (&cli.state, &cli.event) {
-            (Some(s), Some(e)) => {
-                Session::step(canon.clone(), s.clone(), e.clone(), facts, cli.dry_run)
+        let sess = match (&state, &event) {
+            (Some(st), Some(ev)) => {
+                Session::step(canon.clone(), st.clone(), ev.clone(), facts, dry_run)
             }
-            (Some(s), None) => Session::probe(canon.clone(), s.clone(), None, facts),
-            _ => Session::check(canon.clone(), cli.targets.clone(), facts),
+            (Some(st), None) => Session::probe(canon.clone(), st.clone(), None, facts),
+            (None, None) => {
+                Session::check_filtered(canon.clone(), targets.clone(), &filters, facts)
+            }
+            (None, Some(_)) => unreachable!(),
         };
-        let env = run_session(sess);
+
+        #[cfg(feature = "otel")]
+        let env = match &otel_hub {
+            Some(hub) => run_session_traced(sess, worker_count, None, hub),
+            None => run_session_jobs(sess, worker_count, None),
+        };
+        #[cfg(not(feature = "otel"))]
+        let env = run_session_jobs(sess, worker_count, None);
+
         if !env.is_ok() {
-            any_failed = true;
+            all_ok = false;
         }
-        out_lines.push(serde_json::to_string(&env).unwrap_or_default());
+        lines.push(serde_json::to_string(&env).unwrap_or_default());
     }
 
-    if let Err(e) = write_output(cli.out.as_deref(), &out_lines) {
-        eprintln!("exert: write failed: {e}");
-        return ExitCode::from(1);
+    #[cfg(feature = "otel")]
+    if let Some(hub) = otel_hub {
+        hub.shutdown();
     }
 
-    ExitCode::from(u8::from(any_failed))
+    if let Err(e) = emit_out(out_path.as_deref(), &lines.join("\n")) {
+        return emit_err("E_IO", e, 2);
+    }
+
+    if all_ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
 }

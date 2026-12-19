@@ -1,6 +1,7 @@
 //! GitHub Actions workflow YAML <-> `.exert.jsonl` transducer (zero-dep subset parser).
 
-use crate::model::{ExertError, Record};
+use crate::model::{ExertError, OnDisabled, Record};
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -85,6 +86,7 @@ pub fn from_gha(input: &str) -> Result<Vec<Record>, ExertError> {
                     gates: Vec::new(),
                     effects: Vec::new(),
                     fault_to: None,
+                    tags: BTreeMap::new(),
                     desc: None,
                 });
             }
@@ -105,13 +107,16 @@ pub fn from_gha(input: &str) -> Result<Vec<Record>, ExertError> {
             records.push(Record::Gate {
                 id: format!("{job}.{slug}"),
                 enabled: true,
+                on_disabled: OnDisabled::Reject,
                 r#override: false,
                 cmd: Some(alloc::vec![String::from("sh"), String::from("-c"), cmd_str]),
                 op: None,
                 args: None,
                 stdin: None,
+                env: BTreeMap::new(),
+                needs: Vec::new(),
                 timeout_ms: None,
-                global: Some(true),
+                tags: BTreeMap::new(),
                 desc: None,
             });
         } else if let Some(uses_val) = step_body.strip_prefix("uses:") {
@@ -125,12 +130,16 @@ pub fn from_gha(input: &str) -> Result<Vec<Record>, ExertError> {
             records.push(Record::Tool {
                 id: format!("{job}.{slug}"),
                 enabled: true,
+                on_disabled: OnDisabled::Reject,
                 r#override: false,
                 cmd: None,
                 op: Some(String::from("gha.uses")),
                 args: Some(alloc::vec![Value::String(action)]),
                 stdin: None,
+                env: BTreeMap::new(),
+                needs: Vec::new(),
                 timeout_ms: None,
+                tags: BTreeMap::new(),
                 desc: None,
             });
         }

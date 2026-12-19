@@ -1,7 +1,7 @@
 //! DMN 1.3 XML Decision Table <-> `.exert.jsonl` record transducer.
 
 use crate::conv::xml::{parse_xml, xml_escape};
-use crate::model::{ExertError, Record};
+use crate::model::{ExertError, OnDisabled, Record};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -43,6 +43,7 @@ pub fn from_dmn(input: &str) -> Result<Vec<Record>, ExertError> {
             enabled: true,
             r#override: false,
             default: None,
+            tags: BTreeMap::new(),
             desc: Some(String::from("DMN input")),
         });
     }
@@ -81,13 +82,16 @@ pub fn from_dmn(input: &str) -> Result<Vec<Record>, ExertError> {
         records.push(Record::Gate {
             id: gid.clone(),
             enabled: true,
+            on_disabled: OnDisabled::Reject,
             r#override: false,
             cmd: None,
             op: Some(String::from("dmn.rule")),
             args: Some(in_entries),
             stdin: None,
+            env: BTreeMap::new(),
+            needs: Vec::new(),
             timeout_ms: None,
-            global: Some(false),
+            tags: BTreeMap::new(),
             desc: None,
         });
         records.push(Record::Edge {
@@ -101,6 +105,7 @@ pub fn from_dmn(input: &str) -> Result<Vec<Record>, ExertError> {
             gates: alloc::vec![gid],
             effects: Vec::new(),
             fault_to: None,
+            tags: BTreeMap::new(),
             desc: None,
         });
     }

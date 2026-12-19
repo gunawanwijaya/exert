@@ -1,151 +1,164 @@
-//! Built-in `exert_*` MCP tools and canon `tool` execution with `structuredContent` + progress.
+//! MCP built-in tools (`exert_check`, `exert_probe`, `exert_step`, `exert_query`, `exert_dry_run`, `exert_stage_rows`) + canon/upstream dispatch.
 
-use crate::canon::{Canon, SourceDoc, stage_disabled_row};
-use crate::dag::extract_refs;
+use crate::bitset::FilterExpr;
+use crate::canon::{Canon, SourceDoc};
 use crate::fsa::Session;
-use crate::model::{Envelope, ExertError, Record};
-use crate::runner::run_session_with_hooks;
+use crate::model::{Envelope, ExertError};
+use crate::otel::{KeyValue, MetricKind, MetricValue, SpanKind, StatusCode, now_ns};
+use crate::query::{QueryOpts, query_canon};
+use crate::runner::run_session_traced;
 use crate::serve::session::SessionHub;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::sync::atomic::AtomicBool;
 
-fn envelope_output_schema() -> Value {
-    json!({
-        "type": "object",
-        "oneOf": [
-            { "required": ["data"], "properties": { "data": {} } },
-            { "required": ["errors"], "properties": { "errors": { "type": "array" } } }
-        ]
-    })
-}
-
-/// Builds the full MCP `tools/list` array (built-in engine tools + active canon `tool` nodes).
-pub fn list_tools(canon: &Canon) -> Vec<Value> {
-    let out_schema = envelope_output_schema();
-    let mut tools = vec![
+fn builtin_tool_defs() -> Vec<Value> {
+    vec![
         json!({
             "name": "exert_check",
-            "description": "Evaluate active global gates (or explicit gate/tool IDs) in DAG order.",
+            "description": "Evaluate enabled canon gates/tools (with optional target IDs, -F tag filters, and parallel wave jobs).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "targets": { "type": "array", "items": { "type": "string" } },
-                    "data": { "type": "object" }
+                    "filters": { "type": "array", "items": { "type": "string" } },
+                    "facts": { "type": "object" },
+                    "jobs": { "type": "integer", "minimum": 1 }
                 }
-            },
-            "outputSchema": out_schema,
-            "annotations": { "readOnlyHint": true, "idempotentHint": true }
+            }
         }),
         json!({
             "name": "exert_probe",
-            "description": "Evaluate Phase 1 read-only gates for all outgoing transitions from an FSA state.",
+            "description": "Run read-only Phase-1 FSA probe from a state (never runs Phase-2 effects).",
             "inputSchema": {
                 "type": "object",
                 "required": ["state"],
                 "properties": {
                     "state": { "type": "string" },
                     "event": { "type": "string" },
-                    "data": { "type": "object" }
+                    "facts": { "type": "object" }
                 }
-            },
-            "outputSchema": out_schema,
-            "annotations": { "readOnlyHint": true, "idempotentHint": true }
+            }
         }),
         json!({
             "name": "exert_step",
-            "description": "Execute a two-phase FSA transition (gates -> effects, with fault_to compensation).",
+            "description": "Execute two-phase FSA transition from (state, event).",
             "inputSchema": {
                 "type": "object",
                 "required": ["state", "event"],
                 "properties": {
                     "state": { "type": "string" },
                     "event": { "type": "string" },
-                    "data": { "type": "object" },
-                    "dry_run": { "type": "boolean", "default": false }
+                    "facts": { "type": "object" },
+                    "dry_run": { "type": "boolean" }
                 }
-            },
-            "outputSchema": out_schema,
-            "annotations": { "readOnlyHint": false, "destructiveHint": true }
+            }
         }),
         json!({
             "name": "exert_query",
-            "description": "Search canon records (facts, tools, gates, edges, decisions) by keyword and DAG neighborhood.",
+            "description": "Search canon records by keywords, kinds, bitset tag filters, and optional 1-hop DAG/FSA neighbors.",
             "inputSchema": {
                 "type": "object",
-                "required": ["query"],
                 "properties": {
                     "query": { "type": "string" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+                    "kinds": { "type": "array", "items": { "type": "string" } },
+                    "filters": { "type": "array", "items": { "type": "string" } },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+                    "include_neighbors": { "type": "boolean" }
                 }
-            },
-            "outputSchema": out_schema,
-            "annotations": { "readOnlyHint": true, "idempotentHint": true }
+            }
         }),
         json!({
             "name": "exert_dry_run",
-            "description": "Validate candidate JSONL rows in memory alongside the active canon without writing to disk.",
+            "description": "Parse and statically validate candidate JSONL rows against the current canon without mutating disk.",
             "inputSchema": {
                 "type": "object",
                 "required": ["rows"],
                 "properties": {
                     "rows": { "type": "array", "items": { "type": "string" } }
                 }
-            },
-            "outputSchema": out_schema,
-            "annotations": { "readOnlyHint": true, "idempotentHint": true }
+            }
         }),
         json!({
             "name": "exert_stage_rows",
-            "description": "Validate and append candidate JSONL rows to the primary canon with enabled=false forced.",
+            "description": "Append candidate JSONL rows to the canon forced to enabled=false (waivers stripped) for human review.",
             "inputSchema": {
                 "type": "object",
                 "required": ["rows"],
                 "properties": {
                     "rows": { "type": "array", "items": { "type": "string" } }
                 }
-            },
-            "outputSchema": out_schema,
-            "annotations": { "readOnlyHint": false, "destructiveHint": false }
+            }
         }),
-    ];
+    ]
+}
+
+/// Lists all built-in, canon `tool`, and allowlisted upstream MCP tools permitted for `actor`.
+pub fn list_tools_for_actor(hub: &SessionHub, actor: Option<&str>) -> Vec<Value> {
+    let canon = hub.canon_snapshot();
+    let mut tools = Vec::new();
+
+    for def in builtin_tool_defs() {
+        let name = def["name"].as_str().unwrap_or("");
+        if hub.allows_tool(actor, name) {
+            tools.push(def);
+        }
+    }
 
     for id in &canon.exec_order {
         let Some(node) = canon.execs.get(id) else {
             continue;
         };
-        if !node.enabled || node.is_gate {
+        if node.is_gate() || !node.is_enabled() {
             continue;
         }
-        let mut props = Map::new();
-        for dep in extract_refs(node) {
-            if canon.facts.contains_key(&dep) {
-                props.insert(dep, json!({}));
-            }
+        if !hub.allows_tool(actor, id) {
+            continue;
         }
         tools.push(json!({
-            "name": node.id,
-            "description": format!("Canon tool '{}' ({})", node.id, node.loc),
-            "inputSchema": { "type": "object", "properties": props },
-            "outputSchema": out_schema
+            "name": id,
+            "description": format!("Execute canon tool '{id}' ({})", node.loc),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "facts": { "type": "object" }
+                }
+            }
         }));
+    }
+
+    for up_tool in hub.list_upstream_tools() {
+        let name = up_tool["name"].as_str().unwrap_or("");
+        if hub.allows_tool(actor, name) {
+            tools.push(up_tool);
+        }
     }
 
     tools
 }
 
-fn parse_facts_arg(args: &Value) -> BTreeMap<String, Value> {
-    args.get("data")
+fn extract_facts(args: &Value) -> BTreeMap<String, Value> {
+    args.get("facts")
         .and_then(Value::as_object)
-        .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .map(|obj| obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
         .unwrap_or_default()
 }
 
-fn tool_response(env: Envelope) -> Value {
+fn extract_string_list(args: &Value, key: &str) -> Vec<String> {
+    args.get(key)
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn wrap_envelope(env: Envelope) -> Value {
     let is_error = !env.is_ok();
-    let structured = serde_json::to_value(&env).unwrap_or(Value::Null);
+    let structured = serde_json::to_value(&env).unwrap_or_else(|_| json!({}));
     let text = serde_json::to_string(&structured).unwrap_or_default();
     json!({
         "content": [{ "type": "text", "text": text }],
@@ -154,263 +167,262 @@ fn tool_response(env: Envelope) -> Value {
     })
 }
 
-fn query_canon(canon: &Canon, query: &str, limit: usize) -> Envelope {
-    let terms: Vec<String> = query
-        .split_whitespace()
-        .map(|s| s.to_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect();
-    let mut scored: Vec<(usize, Value)> = Vec::new();
-
-    for (file, line, rec) in &canon.records {
-        let serialized = serde_json::to_string(rec).unwrap_or_default();
-        let hay = serialized.to_lowercase();
-        let score: usize = if terms.is_empty() {
-            1
-        } else {
-            terms.iter().filter(|t| hay.contains(t.as_str())).count()
-        };
-        if score > 0 {
-            scored.push((
-                score,
-                json!({
-                    "loc": format!("{file}:{line}"),
-                    "score": score,
-                    "record": rec,
-                }),
-            ));
-        }
-    }
-    scored.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
-    let matches: Vec<Value> = scored.into_iter().take(limit).map(|(_, v)| v).collect();
-    Envelope::ok(json!({ "matches": matches, "total": matches.len() }))
+fn err_result(code: &str, id: Option<String>, msg: impl Into<String>) -> Value {
+    wrap_envelope(Envelope::err(vec![ExertError::new(code, id, msg)]))
 }
 
-fn dry_run_rows(hub: &SessionHub, rows: &[String]) -> Envelope {
-    let raw_map = hub.raw_files.read().expect("raw_files read");
-    let mut docs_owned: Vec<(String, String, String)> = raw_map
-        .iter()
-        .map(|(k, v)| (k.clone(), String::from("."), v.clone()))
-        .collect();
-    drop(raw_map);
-
-    let candidate = rows.join("\n");
-    docs_owned.push((String::from("<candidate>"), String::from("."), candidate));
-    let refs: Vec<SourceDoc<'_>> = docs_owned
-        .iter()
-        .map(|(n, r, c)| SourceDoc {
-            name: n,
-            root: r,
-            content: c,
-        })
-        .collect();
-    match Canon::parse_sources(&refs).and_then(|c| c.validate()) {
-        Ok(rep) => Envelope::ok(json!({ "valid": true, "report": rep })),
-        Err(errors) => Envelope::err(errors),
-    }
-}
-
-fn stage_rows(hub: &SessionHub, rows: &[String]) -> Envelope {
-    let mut staged = Vec::with_capacity(rows.len());
-    for raw in rows {
-        match stage_disabled_row(raw) {
-            Ok(norm) => staged.push(norm),
-            Err(e) => return Envelope::err(vec![e]),
-        }
-    }
-    if let Envelope::Errors { errors } = dry_run_rows(hub, &staged) {
-        return Envelope::err(errors);
-    }
-
-    let mut file = match OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&hub.primary_file)
-    {
-        Ok(f) => f,
-        Err(e) => {
-            return Envelope::err(vec![ExertError::new(
-                "E_IO",
-                Some(hub.primary_file.display().to_string()),
-                e.to_string(),
-            )]);
-        }
-    };
-    for line in &staged {
-        if let Err(e) = writeln!(file, "{line}") {
-            return Envelope::err(vec![ExertError::new(
-                "E_IO",
-                Some(hub.primary_file.display().to_string()),
-                e.to_string(),
-            )]);
-        }
-    }
-    match hub.reload() {
-        Ok(fp) => Envelope::ok(json!({
-            "staged": staged.len(),
-            "file": hub.primary_file.display().to_string(),
-            "fingerprint": fp
-        })),
-        Err(errors) => Envelope::err(errors),
-    }
-}
-
-/// Dispatches an MCP `tools/call` invocation with live progress reporting and cancellation.
-pub fn call_tool<F>(
+/// Executes an MCP `tools/call` invocation with RBAC fencing, OTel tracing, and optional progress notifications.
+pub fn call_tool_for_actor(
     hub: &SessionHub,
+    actor: Option<&str>,
     name: &str,
     args: &Value,
-    cancel: &AtomicBool,
-    mut on_progress: F,
-) -> Value
-where
-    F: FnMut(usize, &str),
-{
-    let canon = hub.canon_snapshot();
-    let env = match name {
+    progress_token: Option<&Value>,
+    cancel: Option<&AtomicBool>,
+) -> (Value, Vec<Value>) {
+    let start_ns = now_ns();
+    let mut notifications = Vec::new();
+
+    if let Some(tok) = progress_token {
+        notifications.push(json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/progress",
+            "params": { "progressToken": tok, "progress": 0, "total": 1 }
+        }));
+    }
+
+    if !hub.allows_tool(actor, name) {
+        let res = err_result(
+            "E_FORBIDDEN",
+            Some(name.to_string()),
+            format!("actor is not permitted to invoke tool '{name}'"),
+        );
+        record_tool_telemetry(hub, name, start_ns, false);
+        return (res, notifications);
+    }
+
+    let result = match name {
         "exert_check" => {
-            let targets: Vec<String> = args
-                .get("targets")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let facts = parse_facts_arg(args);
-            run_session_with_hooks(
-                Session::check(canon, targets, facts),
-                cancel,
-                &mut on_progress,
-            )
+            let targets = extract_string_list(args, "targets");
+            let raw_filters = extract_string_list(args, "filters");
+            let mut filters = Vec::new();
+            let mut bad_filter = None;
+            for f in &raw_filters {
+                match FilterExpr::parse(f) {
+                    Ok(parsed) => filters.push(parsed),
+                    Err(e) => {
+                        bad_filter = Some(e);
+                        break;
+                    }
+                }
+            }
+            if let Some(e) = bad_filter {
+                wrap_envelope(Envelope::err(vec![e]))
+            } else {
+                let jobs = args
+                    .get("jobs")
+                    .and_then(Value::as_u64)
+                    .map(|j| j.clamp(1, 32) as usize)
+                    .unwrap_or(1);
+                let facts = extract_facts(args);
+                let sess = Session::check_filtered(hub.canon_snapshot(), targets, &filters, facts);
+                wrap_envelope(run_session_traced(sess, jobs, cancel, &hub.otel))
+            }
         }
         "exert_probe" => {
             let Some(state) = args.get("state").and_then(Value::as_str) else {
-                return tool_response(Envelope::err(vec![ExertError::new(
-                    "E_BAD_ARGS",
-                    None,
-                    "exert_probe requires string 'state'",
-                )]));
+                return (
+                    err_result("E_BAD_ARGS", None, "exert_probe requires string 'state'"),
+                    notifications,
+                );
             };
-            let event = args.get("event").and_then(Value::as_str).map(String::from);
-            let facts = parse_facts_arg(args);
-            run_session_with_hooks(
-                Session::probe(canon, state.to_string(), event, facts),
-                cancel,
-                &mut on_progress,
-            )
-        }
-        "exert_step" => {
-            let (Some(state), Some(event)) = (
-                args.get("state").and_then(Value::as_str),
-                args.get("event").and_then(Value::as_str),
-            ) else {
-                return tool_response(Envelope::err(vec![ExertError::new(
-                    "E_BAD_ARGS",
-                    None,
-                    "exert_step requires string 'state' and 'event'",
-                )]));
-            };
-            let dry_run = args
-                .get("dry_run")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let facts = parse_facts_arg(args);
-            run_session_with_hooks(
-                Session::step(canon, state.to_string(), event.to_string(), facts, dry_run),
-                cancel,
-                &mut on_progress,
-            )
-        }
-        "exert_query" => {
-            let q = args.get("query").and_then(Value::as_str).unwrap_or("");
-            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
-            query_canon(&canon, q, limit.clamp(1, 50))
-        }
-        "exert_dry_run" => {
-            let rows: Vec<String> = args
-                .get("rows")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
-            dry_run_rows(hub, &rows)
-        }
-        "exert_stage_rows" => {
-            let rows: Vec<String> = args
-                .get("rows")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
-            stage_rows(hub, &rows)
-        }
-        other => {
-            if let Some(res) = hub
-                .upstreams
-                .read()
-                .expect("upstreams read")
-                .try_call(other, args)
-            {
-                return match res {
-                    Ok(val) => val,
-                    Err(err) => tool_response(Envelope::err(vec![err])),
-                };
-            }
-            if let Some(node) = canon.execs.get(other)
-                && node.enabled
-                && !node.is_gate
-            {
-                let facts: BTreeMap<String, Value> = args
-                    .as_object()
-                    .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-                    .unwrap_or_default();
-                run_session_with_hooks(
-                    Session::check(canon, vec![other.to_string()], facts),
-                    cancel,
-                    &mut on_progress,
+            if !hub.allows_probe(actor, state) {
+                err_result(
+                    "E_FORBIDDEN",
+                    Some(state.to_string()),
+                    format!("actor is not permitted to probe state '{state}'"),
                 )
             } else {
-                Envelope::err(vec![ExertError::new(
+                let event = args.get("event").and_then(Value::as_str).map(String::from);
+                let facts = extract_facts(args);
+                let sess = Session::probe(hub.canon_snapshot(), state.to_string(), event, facts);
+                wrap_envelope(run_session_traced(sess, 1, cancel, &hub.otel))
+            }
+        }
+        "exert_step" => {
+            let Some(state) = args.get("state").and_then(Value::as_str) else {
+                return (
+                    err_result("E_BAD_ARGS", None, "exert_step requires string 'state'"),
+                    notifications,
+                );
+            };
+            let Some(event) = args.get("event").and_then(Value::as_str) else {
+                return (
+                    err_result("E_BAD_ARGS", None, "exert_step requires string 'event'"),
+                    notifications,
+                );
+            };
+            if !hub.allows_step(actor, state, event) {
+                err_result(
+                    "E_FORBIDDEN",
+                    Some(format!("{state}:{event}")),
+                    format!("actor is not permitted to step ({state}, {event})"),
+                )
+            } else {
+                let facts = extract_facts(args);
+                let dry_run = args
+                    .get("dry_run")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let sess = Session::step(
+                    hub.canon_snapshot(),
+                    state.to_string(),
+                    event.to_string(),
+                    facts,
+                    dry_run,
+                );
+                wrap_envelope(run_session_traced(sess, 1, cancel, &hub.otel))
+            }
+        }
+        "exert_query" => {
+            let text = args.get("query").and_then(Value::as_str).unwrap_or("");
+            let kinds = extract_string_list(args, "kinds");
+            let raw_filters = extract_string_list(args, "filters");
+            let mut filters = Vec::new();
+            let mut bad_filter = None;
+            for f in &raw_filters {
+                match FilterExpr::parse(f) {
+                    Ok(parsed) => filters.push(parsed),
+                    Err(e) => {
+                        bad_filter = Some(e);
+                        break;
+                    }
+                }
+            }
+            if let Some(e) = bad_filter {
+                wrap_envelope(Envelope::err(vec![e]))
+            } else {
+                let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
+                let include_neighbors = args
+                    .get("include_neighbors")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let canon = hub.canon_snapshot();
+                let data = query_canon(
+                    &canon,
+                    &QueryOpts {
+                        text,
+                        kinds: &kinds,
+                        filters: &filters,
+                        limit,
+                        include_neighbors,
+                    },
+                );
+                wrap_envelope(Envelope::ok(data))
+            }
+        }
+        "exert_dry_run" => {
+            let rows = extract_string_list(args, "rows");
+            let mut combined = hub
+                .raw_files_snapshot()
+                .first()
+                .map(|(_, c)| c.clone())
+                .unwrap_or_default();
+            if !combined.is_empty() && !combined.ends_with('\n') {
+                combined.push('\n');
+            }
+            for r in &rows {
+                combined.push_str(r);
+                combined.push('\n');
+            }
+            match Canon::parse_sources(&[SourceDoc {
+                name: "dry_run.jsonl",
+                root: ".",
+                content: &combined,
+            }])
+            .and_then(|c| c.validate())
+            {
+                Ok(rep) => wrap_envelope(Envelope::ok(json!({
+                    "valid": true,
+                    "report": rep
+                }))),
+                Err(errs) => wrap_envelope(Envelope::err(errs)),
+            }
+        }
+        "exert_stage_rows" => {
+            let rows = extract_string_list(args, "rows");
+            match hub.stage_rows(&rows) {
+                Ok((staged, fp)) => wrap_envelope(Envelope::ok(json!({
+                    "staged": staged,
+                    "fingerprint": fp
+                }))),
+                Err(errs) => wrap_envelope(Envelope::err(errs)),
+            }
+        }
+        other => {
+            let canon = hub.canon_snapshot();
+            if canon.execs.contains_key(other) {
+                let facts = extract_facts(args);
+                let sess = Session::check(canon, vec![other.to_string()], facts);
+                wrap_envelope(run_session_traced(sess, 1, cancel, &hub.otel))
+            } else if let Some(up_res) = hub.try_call_upstream(other, args) {
+                match up_res {
+                    Ok(v) => v,
+                    Err(e) => wrap_envelope(Envelope::err(vec![e])),
+                }
+            } else {
+                err_result(
                     "E_UNKNOWN_TOOL",
                     Some(other.to_string()),
-                    format!("unknown or disabled tool '{other}'"),
-                )])
+                    format!("unknown MCP tool '{other}'"),
+                )
             }
         }
     };
 
-    tool_response(env)
+    if let Some(tok) = progress_token {
+        notifications.push(json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/progress",
+            "params": { "progressToken": tok, "progress": 1, "total": 1 }
+        }));
+    }
+
+    let ok = !result
+        .get("isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    record_tool_telemetry(hub, name, start_ns, ok);
+
+    (result, notifications)
 }
 
-/// Returns all record summaries matching an active node ID (for `exert://node/{id}`).
-pub fn read_node_resource(canon: &Canon, id: &str) -> Option<Value> {
-    let rec = canon.records.iter().rev().find(|(_, _, r)| match r {
-        Record::Meta { .. } => false,
-        Record::Fact { id: i, .. }
-        | Record::Tool { id: i, .. }
-        | Record::Gate { id: i, .. }
-        | Record::Edge { id: i, .. }
-        | Record::Upstream { id: i, .. }
-        | Record::Decision { id: i, .. }
-        | Record::Acl { id: i, .. }
-        | Record::Actor { id: i, .. } => i == id,
-    })?;
-    let deps: Vec<String> = canon
-        .execs
-        .get(id)
-        .map(|n| extract_refs(n).into_iter().collect())
-        .unwrap_or_default();
-    Some(json!({
-        "loc": format!("{}:{}", rec.0, rec.1),
-        "record": rec.2,
-        "deps": deps
-    }))
+fn record_tool_telemetry(hub: &SessionHub, name: &str, start_ns: u64, ok: bool) {
+    let end_ns = now_ns();
+    let dur_ms = end_ns.saturating_sub(start_ns) as f64 / 1_000_000.0;
+    let attrs = vec![
+        KeyValue::str("mcp.tool", name),
+        KeyValue::bool("mcp.ok", ok),
+    ];
+    hub.otel.emit_span(
+        format!("mcp.tool.{name}"),
+        SpanKind::Server,
+        (start_ns, end_ns),
+        (
+            if ok {
+                StatusCode::Ok
+            } else {
+                StatusCode::Error
+            },
+            if ok { "" } else { "tool call returned error" },
+        ),
+        attrs.clone(),
+    );
+    hub.otel.emit_metric(
+        "exert.mcp.tool_duration_ms",
+        "ms",
+        MetricKind::Gauge,
+        MetricValue::Double(dur_ms),
+        attrs,
+    );
 }

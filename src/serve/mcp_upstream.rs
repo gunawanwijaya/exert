@@ -1,5 +1,6 @@
-//! Persistent stdio MCP upstream proxy pool for `"kind": "upstream"` records.
+//! Persistent stdio MCP upstream proxy pool with allowlist filtering and banner-resilient JSON-RPC framing.
 
+use crate::bitset::glob_matches;
 use crate::canon::Canon;
 use crate::model::{ExertError, Record};
 use serde_json::{Value, json};
@@ -8,18 +9,15 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
 
-/// Returns `true` if `tool_name` matches any pattern in `allow` (`*`, `prefix*`, or exact).
-#[doc(hidden)]
+/// Returns `true` if `tool_name` matches any allowlist pattern (`*`, exact, or `prefix*`).
 pub fn allow_matches(allow: &[String], tool_name: &str) -> bool {
-    allow.iter().any(|pat| {
-        if pat == "*" {
-            true
-        } else if let Some(prefix) = pat.strip_suffix('*') {
-            tool_name.starts_with(prefix)
-        } else {
-            pat == tool_name
-        }
-    })
+    allow.iter().any(|pat| glob_matches(pat, tool_name))
+}
+
+struct UpstreamSpec {
+    id: String,
+    cmd: Vec<String>,
+    allow: Vec<String>,
 }
 
 struct LiveChild {
@@ -27,55 +25,6 @@ struct LiveChild {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next_id: u64,
-}
-
-impl LiveChild {
-    fn send_rpc(&mut self, method: &str, params: Value) -> Result<Value, ExertError> {
-        let id = self.next_id;
-        self.next_id += 1;
-        let req = json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params
-        });
-        let line = serde_json::to_string(&req)
-            .map_err(|e| ExertError::new("E_UPSTREAM_SER", None, e.to_string()))?;
-        writeln!(self.stdin, "{line}")
-            .and_then(|()| self.stdin.flush())
-            .map_err(|e| ExertError::new("E_UPSTREAM_IO", None, e.to_string()))?;
-
-        let mut buf = String::new();
-        loop {
-            buf.clear();
-            let n = self
-                .stdout
-                .read_line(&mut buf)
-                .map_err(|e| ExertError::new("E_UPSTREAM_IO", None, e.to_string()))?;
-            if n == 0 {
-                return Err(ExertError::new(
-                    "E_UPSTREAM_EOF",
-                    None,
-                    "upstream MCP server closed stdout",
-                ));
-            }
-            let Ok(msg) = serde_json::from_str::<Value>(buf.trim()) else {
-                continue;
-            };
-            if msg.get("id").and_then(Value::as_u64) == Some(id) {
-                return Ok(msg);
-            }
-        }
-    }
-
-    fn send_notif(&mut self, method: &str) -> Result<(), ExertError> {
-        let req = json!({ "jsonrpc": "2.0", "method": method });
-        let line = serde_json::to_string(&req)
-            .map_err(|e| ExertError::new("E_UPSTREAM_SER", None, e.to_string()))?;
-        writeln!(self.stdin, "{line}")
-            .and_then(|()| self.stdin.flush())
-            .map_err(|e| ExertError::new("E_UPSTREAM_IO", None, e.to_string()))
-    }
 }
 
 impl Drop for LiveChild {
@@ -86,151 +35,165 @@ impl Drop for LiveChild {
 }
 
 struct UpstreamEntry {
-    id: String,
-    cmd: Vec<String>,
-    allow: Vec<String>,
-    live: Mutex<Option<LiveChild>>,
+    spec: UpstreamSpec,
+    proc: Mutex<Option<LiveChild>>,
 }
 
 impl UpstreamEntry {
-    fn with_live<T, F>(&self, f: F) -> Result<T, ExertError>
-    where
-        F: FnOnce(&mut LiveChild) -> Result<T, ExertError>,
-    {
-        let mut guard = self.live.lock().expect("upstream lock");
-        if guard.is_none() {
-            let Some((bin, args)) = self.cmd.split_first() else {
-                return Err(ExertError::new(
-                    "E_UPSTREAM_CMD",
-                    Some(self.id.clone()),
-                    "upstream cmd must be non-empty",
-                ));
-            };
-            let mut child = Command::new(bin)
-                .args(args)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| {
-                    ExertError::new(
-                        "E_UPSTREAM_SPAWN",
-                        Some(self.id.clone()),
-                        format!("failed to spawn upstream '{bin}': {e}"),
-                    )
-                })?;
-            let stdin = child.stdin.take().ok_or_else(|| {
-                ExertError::new(
-                    "E_UPSTREAM_IO",
-                    Some(self.id.clone()),
-                    "missing child stdin",
-                )
-            })?;
-            let stdout = child.stdout.take().ok_or_else(|| {
-                ExertError::new(
-                    "E_UPSTREAM_IO",
-                    Some(self.id.clone()),
-                    "missing child stdout",
-                )
-            })?;
-            let mut live = LiveChild {
-                child,
-                stdin,
-                stdout: BufReader::new(stdout),
-                next_id: 1,
-            };
-            let _ = live.send_rpc(
-                "initialize",
-                json!({
-                    "protocolVersion": "2025-11-25",
-                    "capabilities": {},
-                    "clientInfo": { "name": "exert-proxy", "version": env!("CARGO_PKG_VERSION") }
-                }),
-            )?;
-            let _ = live.send_notif("notifications/initialized");
-            *guard = Some(live);
+    fn ensure_connected(
+        spec: &UpstreamSpec,
+        slot: &mut Option<LiveChild>,
+    ) -> Result<(), ExertError> {
+        if slot.is_some() {
+            return Ok(());
         }
-
-        let res = f(guard.as_mut().expect("initialized"));
-        if res.is_err() {
-            *guard = None;
-        }
-        res
-    }
-
-    fn list_tools(&self) -> Vec<Value> {
-        let Ok(resp) = self.with_live(|live| live.send_rpc("tools/list", json!({}))) else {
-            return Vec::new();
-        };
-        let Some(arr) = resp
-            .get("result")
-            .and_then(|r| r.get("tools"))
-            .and_then(Value::as_array)
-        else {
-            return Vec::new();
-        };
-
-        let mut out = Vec::new();
-        for tool in arr {
-            let Some(name) = tool.get("name").and_then(Value::as_str) else {
-                continue;
-            };
-            if !allow_matches(&self.allow, name) {
-                continue;
-            }
-            let mut proxied = tool.clone();
-            if let Some(obj) = proxied.as_object_mut() {
-                obj.insert(
-                    String::from("name"),
-                    Value::String(format!("{}__{name}", self.id)),
-                );
-            }
-            out.push(proxied);
-        }
-        out
-    }
-
-    fn call_tool(&self, tool_name: &str, args: &Value) -> Result<Value, ExertError> {
-        if !allow_matches(&self.allow, tool_name) {
+        if spec.cmd.is_empty() || spec.cmd[0].trim().is_empty() {
             return Err(ExertError::new(
-                "E_UPSTREAM_DENIED",
-                Some(self.id.clone()),
-                format!(
-                    "tool '{tool_name}' is not allowed by upstream '{}'",
-                    self.id
-                ),
+                "E_UPSTREAM_SPAWN",
+                Some(spec.id.clone()),
+                format!("upstream '{}' has empty cmd", spec.id),
             ));
         }
-        let resp = self.with_live(|live| {
-            live.send_rpc(
-                "tools/call",
-                json!({ "name": tool_name, "arguments": args }),
+        let mut child = Command::new(&spec.cmd[0])
+            .args(&spec.cmd[1..])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| {
+                ExertError::new(
+                    "E_UPSTREAM_SPAWN",
+                    Some(spec.id.clone()),
+                    format!("failed to spawn upstream '{}': {e}", spec.id),
+                )
+            })?;
+        let stdin = child.stdin.take().ok_or_else(|| {
+            ExertError::new(
+                "E_UPSTREAM_SPAWN",
+                Some(spec.id.clone()),
+                "missing stdin pipe",
             )
         })?;
-        if let Some(result) = resp.get("result") {
-            return Ok(result.clone());
+        let stdout = child.stdout.take().ok_or_else(|| {
+            ExertError::new(
+                "E_UPSTREAM_SPAWN",
+                Some(spec.id.clone()),
+                "missing stdout pipe",
+            )
+        })?;
+
+        let mut live = LiveChild {
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+            next_id: 1,
+        };
+
+        let init_req = json!({
+            "jsonrpc": "2.0",
+            "id": live.next_id,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": { "name": "exert", "version": env!("CARGO_PKG_VERSION") }
+            }
+        });
+        live.next_id += 1;
+        let _ = Self::rpc_raw(&spec.id, &mut live, &init_req)?;
+
+        let notif = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        });
+        let _ = writeln!(live.stdin, "{notif}");
+        let _ = live.stdin.flush();
+
+        *slot = Some(live);
+        Ok(())
+    }
+
+    fn rpc_raw(id: &str, live: &mut LiveChild, req: &Value) -> Result<Value, ExertError> {
+        let req_id = req.get("id").cloned();
+        writeln!(live.stdin, "{req}").map_err(|e| {
+            ExertError::new(
+                "E_UPSTREAM_IO",
+                Some(id.to_string()),
+                format!("upstream write failed: {e}"),
+            )
+        })?;
+        live.stdin.flush().map_err(|e| {
+            ExertError::new(
+                "E_UPSTREAM_IO",
+                Some(id.to_string()),
+                format!("upstream flush failed: {e}"),
+            )
+        })?;
+
+        let mut line = String::new();
+        for _ in 0..64 {
+            line.clear();
+            let n = live.stdout.read_line(&mut line).map_err(|e| {
+                ExertError::new(
+                    "E_UPSTREAM_IO",
+                    Some(id.to_string()),
+                    format!("upstream read failed: {e}"),
+                )
+            })?;
+            if n == 0 {
+                return Err(ExertError::new(
+                    "E_UPSTREAM_EOF",
+                    Some(id.to_string()),
+                    format!("upstream '{id}' closed stdout before replying"),
+                ));
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            if req_id.is_some() && val.get("id") != req_id.as_ref() {
+                continue;
+            }
+            return Ok(val);
         }
-        let msg = resp
-            .get("error")
-            .and_then(|e| e.get("message"))
-            .and_then(Value::as_str)
-            .unwrap_or("upstream tool call failed");
         Err(ExertError::new(
-            "E_UPSTREAM_ERR",
-            Some(self.id.clone()),
-            msg,
+            "E_UPSTREAM_EOF",
+            Some(id.to_string()),
+            format!("upstream '{id}' exceeded noise limit without JSON-RPC response"),
         ))
+    }
+
+    fn request(&self, method: &str, params: Value) -> Result<Value, ExertError> {
+        let mut slot = self.proc.lock().expect("upstream lock");
+        Self::ensure_connected(&self.spec, &mut slot)?;
+        let live = slot.as_mut().expect("connected");
+        let id = live.next_id;
+        live.next_id += 1;
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        });
+        let resp = Self::rpc_raw(&self.spec.id, live, &req);
+        if resp.is_err() {
+            *slot = None;
+        }
+        resp
     }
 }
 
-/// Pool of active stdio MCP upstreams declared in the loaded [`Canon`].
+/// Pool of active stdio MCP upstream servers declared in a [`Canon`].
 #[derive(Default)]
 pub struct UpstreamPool {
     entries: BTreeMap<String, UpstreamEntry>,
 }
 
 impl UpstreamPool {
-    /// Builds an [`UpstreamPool`] from all active `"kind": "upstream"` records in `canon`.
+    /// Builds a pool from all active `kind: "upstream"` records in `canon`.
     pub fn from_canon(canon: &Canon) -> Self {
         let mut entries = BTreeMap::new();
         for (_, _, rec) in &canon.records {
@@ -245,10 +208,12 @@ impl UpstreamPool {
                 entries.insert(
                     id.clone(),
                     UpstreamEntry {
-                        id: id.clone(),
-                        cmd: cmd.clone(),
-                        allow: allow.clone(),
-                        live: Mutex::new(None),
+                        spec: UpstreamSpec {
+                            id: id.clone(),
+                            cmd: cmd.clone(),
+                            allow: allow.clone(),
+                        },
+                        proc: Mutex::new(None),
                     },
                 );
             }
@@ -256,19 +221,69 @@ impl UpstreamPool {
         Self { entries }
     }
 
-    /// Collects all allowlisted tools across configured upstreams, namespaced as `<id>__<tool>`.
+    /// Queries all configured upstreams for their allowed tools, prefixing each as `<up_id>__<tool>`.
     pub fn list_tools(&self) -> Vec<Value> {
         let mut out = Vec::new();
         for entry in self.entries.values() {
-            out.extend(entry.list_tools());
+            let Ok(resp) = entry.request("tools/list", json!({})) else {
+                continue;
+            };
+            let Some(tools) = resp
+                .get("result")
+                .and_then(|r| r.get("tools"))
+                .and_then(Value::as_array)
+            else {
+                continue;
+            };
+            for tool in tools {
+                let Some(raw_name) = tool.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                if !allow_matches(&entry.spec.allow, raw_name) {
+                    continue;
+                }
+                let mut prefixed = tool.clone();
+                if let Some(obj) = prefixed.as_object_mut() {
+                    obj.insert(
+                        String::from("name"),
+                        Value::String(format!("{}__{raw_name}", entry.spec.id)),
+                    );
+                }
+                out.push(prefixed);
+            }
         }
         out
     }
 
-    /// Proxies a `<upstream_id>__<tool_name>` call if it matches an active upstream.
+    /// Attempts to route a `<up_id>__<tool>` invocation to its owning upstream.
     pub fn try_call(&self, full_name: &str, args: &Value) -> Option<Result<Value, ExertError>> {
         let (up_id, tool_name) = full_name.split_once("__")?;
         let entry = self.entries.get(up_id)?;
-        Some(entry.call_tool(tool_name, args))
+        if !allow_matches(&entry.spec.allow, tool_name) {
+            return Some(Err(ExertError::new(
+                "E_UPSTREAM_DENIED",
+                Some(full_name.to_string()),
+                format!("tool '{tool_name}' is not allowlisted on upstream '{up_id}'"),
+            )));
+        }
+        let resp = match entry.request(
+            "tools/call",
+            json!({ "name": tool_name, "arguments": args }),
+        ) {
+            Ok(v) => v,
+            Err(e) => return Some(Err(e)),
+        };
+        if let Some(err_obj) = resp.get("error") {
+            let msg = err_obj
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("upstream JSON-RPC error");
+            return Some(Err(ExertError::new(
+                "E_UPSTREAM_RPC",
+                Some(full_name.to_string()),
+                msg,
+            )));
+        }
+        Some(Ok(resp.get("result").cloned().unwrap_or_else(|| json!({}))))
     }
 }

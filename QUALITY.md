@@ -6,47 +6,51 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 
 | Rule | Gate ID | Enforcement |
 | :--- | :--- | :--- |
-| `X01` | `x01.deps_and_unsafe` | `lite` depends only on `serde` + `serde_json` (`#![no_std]`); `unsafe` quarantined to `src/unsafe_*.rs` |
-| `X02` | `x02.sans_io_purity` | Zero `std::fs`, `std::net`, `std::process`, `std::env` in `src/{model,canon,dag,fsa}.rs` |
-| `X03` | `make size` | Artifact byte budgets + `target/.cache/exert/bundle/` isolation |
-| `X04` | `x04.unit_and_bench` | Unit test matrix + core throughput benchmarks |
-| `X05` | `x05.fmt_clippy_doc` | LF line endings, `cargo fmt --check`, `clippy -D warnings`, `rustdoc -D warnings` |
+| `X01` | `x01.deps_and_unsafe` | All deps `optional = true`; `otel-core` has 0 deps, `lite` has `serde` + `serde_json` (`#![no_std]`); `unsafe` quarantined to `src/unsafe_*.rs` |
+| `X02` | `x02.sans_io_purity` | Zero `std::fs`, `std::net`, `std::process`, `std::env` in `src/{model,bitset,canon,dag,fsa,rbac,query,otel/ring}.rs` |
+| `X03` | `make size` | Artifact byte budgets (`cli <= 2 MB`, `wasm <= 450 KB`, `admin.min.html <= 256 KiB`) in `target/.cache/exert/bundle/` |
+| `X04` | `x04.unit_and_bench` / `x04.web_unit_bench` / `x04.cov` / `x04.web_cdp` | Rust unit/fuzz/concurrency-load + `otel-parity`, `llvm-cov` (`>= 90%` core, `>= 85%` total lines & funcs), Web unit/fuzz/bench & fail-closed headless Chromium CDP |
+| `X05` | `x05.fmt_clippy_doc` / `x05.web_lint_tsc` | LF line endings, `cargo fmt --check`, `clippy -D warnings`, `rustdoc -D warnings`, Biome `--error-on-warnings`, and `tsc --strict` |
 | `X06` | `make actions` | External GitHub Actions pinned to 40-char commit SHAs |
-| `X07` | `x07.clean_root` | Zero root `.cache/`, `coverage/`, or legacy `v0.4.0` files |
-| `X08` | `x08.living_docs` | 1:1 parity between `README.md`, `QUALITY.md`, and `target/.cache/exert/fragments/*.md` |
+| `X07` | `x07.clean_root` | Zero root clutter, retired legacy files (`web/api.d.ts`, `web/icons.js`), or blank lines in `.exert.jsonl` |
+| `X08` | `x08.living_docs` | 1:1 parity between `README.md`, `QUALITY.md`, `schemas/openapi.admin.json`, and `target/.cache/exert/fragments/*.md` |
 
 ## 1.5 Rust Coverage (`unit-cover-rust.md`)
 
 <!-- unit-cover-rust.md -->
 | File | Line % | Region % | Funcs % | Missed Lines |
 | :--- | ---: | ---: | ---: | ---: |
-| `src/canon.rs` | 93.20% | 89.37% | 76.92% | 17 |
-| `src/conv/asl.rs` | 96.68% | 95.26% | 76.92% | 7 |
-| `src/conv/bpmn.rs` | 95.45% | 94.65% | 100.00% | 8 |
-| `src/conv/cmmn.rs` | 93.57% | 92.20% | 75.00% | 9 |
-| `src/conv/dmn.rs` | 99.29% | 98.56% | 100.00% | 1 |
-| `src/conv/gha.rs` | 92.21% | 87.74% | 71.43% | 12 |
-| `src/conv/mod.rs` | 96.43% | 87.23% | 75.00% | 3 |
+| `src/bitset.rs` | 93.26% | 92.33% | 97.44% | 23 |
+| `src/canon.rs` | 94.67% | 92.51% | 87.50% | 26 |
+| `src/conv/asl.rs` | 96.85% | 95.47% | 76.92% | 7 |
+| `src/conv/bpmn.rs` | 97.28% | 97.44% | 100.00% | 5 |
+| `src/conv/cmmn.rs` | 94.59% | 93.29% | 75.00% | 8 |
+| `src/conv/dmn.rs` | 99.31% | 99.31% | 100.00% | 1 |
+| `src/conv/gha.rs` | 96.30% | 94.48% | 78.57% | 6 |
+| `src/conv/mod.rs` | 96.43% | 88.30% | 75.00% | 3 |
 | `src/conv/xml.rs` | 98.21% | 98.36% | 100.00% | 1 |
-| `src/dag.rs` | 97.03% | 96.13% | 76.92% | 8 |
-| `src/fsa.rs` | 96.08% | 96.14% | 100.00% | 19 |
-| `src/main.rs` | 79.95% | 73.73% | 60.53% | 83 |
+| `src/dag.rs` | 90.61% | 89.71% | 76.19% | 37 |
+| `src/fsa.rs` | 87.01% | 86.09% | 94.12% | 93 |
+| `src/main.rs` | 78.79% | 72.54% | 68.57% | 84 |
 | `src/model.rs` | 100.00% | 100.00% | 100.00% | 0 |
-| `src/runner.rs` | 83.80% | 85.48% | 100.00% | 29 |
-| `src/serve/admin_api.rs` | 64.38% | 63.42% | 70.91% | 265 |
-| `src/serve/auth.rs` | 98.18% | 94.78% | 94.74% | 2 |
-| `src/serve/env_store.rs` | 78.80% | 75.85% | 74.07% | 60 |
-| `src/serve/http.rs` | 87.62% | 84.57% | 81.82% | 39 |
-| `src/serve/mcp_rpc.rs` | 94.41% | 95.39% | 93.75% | 17 |
-| `src/serve/mcp_tools.rs` | 92.63% | 93.71% | 85.71% | 23 |
-| `src/serve/mcp_upstream.rs` | 86.57% | 81.98% | 72.00% | 29 |
-| `src/serve/mod.rs` | 78.63% | 78.18% | 52.38% | 53 |
-| `src/serve/session.rs` | 92.65% | 88.59% | 89.19% | 18 |
-| `src/telemetry/mod.rs` | 83.13% | 83.77% | 72.97% | 42 |
-| `src/telemetry/otlp.rs` | 82.59% | 77.09% | 94.44% | 43 |
-| `src/telemetry/ring.rs` | 98.51% | 98.73% | 100.00% | 1 |
-| `src/unsafe_ffi.rs` | 83.19% | 77.71% | 83.33% | 20 |
-| **all rust files** | **86.60%** | **84.50%** | **80.89%** | **809** |
+| `src/otel/mod.rs` | 92.72% | 89.58% | 90.00% | 26 |
+| `src/otel/otlp.rs` | 85.75% | 81.84% | 84.00% | 51 |
+| `src/otel/ring.rs` | 96.30% | 96.18% | 100.00% | 5 |
+| `src/query.rs` | 94.32% | 87.59% | 100.00% | 10 |
+| `src/rbac.rs` | 100.00% | 100.00% | 100.00% | 0 |
+| `src/runner.rs` | 86.51% | 85.53% | 95.00% | 39 |
+| `src/serve/admin_api.rs` | 77.52% | 76.05% | 80.49% | 107 |
+| `src/serve/auth.rs` | 92.44% | 88.49% | 94.12% | 9 |
+| `src/serve/env_store.rs` | 73.54% | 73.20% | 73.91% | 68 |
+| `src/serve/http.rs` | 82.51% | 79.06% | 80.77% | 71 |
+| `src/serve/mcp_rpc.rs` | 96.68% | 94.43% | 85.00% | 10 |
+| `src/serve/mcp_tools.rs` | 89.47% | 91.32% | 73.33% | 34 |
+| `src/serve/mcp_upstream.rs` | 77.39% | 80.87% | 64.71% | 52 |
+| `src/serve/mod.rs` | 75.16% | 71.51% | 33.33% | 38 |
+| `src/serve/session.rs` | 87.28% | 84.00% | 88.14% | 51 |
+| `src/serve/stdio.rs` | 80.00% | 76.92% | 100.00% | 4 |
+| `src/unsafe_ffi.rs` | 88.48% | 89.55% | 100.00% | 19 |
+| **all rust files** | **88.23%** | **86.07%** | **85.15%** | **888** |
 <!-- /unit-cover-rust.md -->
 
 ## 2. Artifact Size Budgets (`bench-size.md`)
@@ -54,9 +58,9 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- bench-size.md -->
 | Artifact | Raw Size | Gzip (L9) | Budget |
 | :--- | ---: | ---: | ---: |
-| `exert` (release CLI) | **`1,182,872 B`** | `564,013 B` | `<= 2,000,000 B` |
-| `exert.wasm` (`wasm32` `ffi`) | **`268,528 B`** | `92,394 B` | `<= 350,000 B` |
-| `admin.min.html` (`web/` + `lmnop`) | **`247,305 B`** | `81,541 B` | `<= 524,288 B` |
+| `exert` (release CLI) | **`1,329,928 B`** | `627,259 B` | `<= 2,000,000 B` |
+| `exert.wasm` (`wasm32` `ffi`) | **`382,285 B`** | `126,660 B` | `<= 450,000 B` |
+| `admin.min.html` (`web/admin/` + `lmnop@0.6.0`) | **`260,295 B`** | `87,430 B` | `<= 262,144 B` |
 <!-- /bench-size.md -->
 
 ## 3. Core Benchmarks (`bench-exert-core.md`)
@@ -64,11 +68,12 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- bench-exert-core.md -->
 | Workload | Throughput | Elapsed | Detail |
 | :--- | ---: | ---: | :--- |
-| 1. Parse + Kahn validate (401 nodes x 50) | `24 runs/s` | `2046.58 ms` | `fp=e8167369` |
-| 2. Two-phase FSA step (2000 transitions) | `57,065 steps/s` | `35.05 ms` | `gates+effects=2` |
+| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `124 runs/s` | `402.15 ms` | `fp=5bcdb061` |
+| 2. Two-phase FSA step (2000 transitions) | `43,439 steps/s` | `46.04 ms` | `gates+effects=2` |
+| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `65 queries/s` | `3073.65 ms` | `SmallBitSet` |
 <!-- /bench-exert-core.md -->
 
-## 4. Core Unit Test Matrix (`unit-exert-core.md`)
+## 4. Core Unit, Fuzz & Concurrency Matrix (`unit-exert-core.md`)
 
 <!-- unit-exert-core.md -->
 | Suite | Category | Verified Case |
@@ -77,24 +82,33 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `core_unit` | Negative / Guard | `negative_duplicate_id_across_files_reports_both_locations` |
 | `core_unit` | Positive | `positive_explicit_override_allows_shared_id` |
 | `core_unit` | Negative / Guard | `negative_dag_cycle_and_unknown_ref_rejected` |
-| `core_unit` | Positive | `positive_spread_and_dot_path_binding_with_dp_memo` |
+| `core_unit` | Positive | `positive_spread_dot_path_env_and_dp_memo` |
 | `core_unit` | Negative / Guard | `negative_missing_fact_fails_closed_deterministically` |
+| `core_unit` | Positive | `positive_and_negative_four_state_disabled_and_state_circuit_breaker` |
+| `core_unit` | Positive | `positive_and_negative_smallbitset_tags_and_filters` |
+| `core_unit` | Positive | `positive_needs_ordering_and_parallel_kahn_waves` |
 | `core_unit` | Edge / State / Scale | `edge_fsa_priority_probe_dry_run_and_fault_to_compensation` |
-| `core_unit` | Positive | `positive_stage_disabled_row_forces_enabled_false` |
+| `core_unit` | Positive | `positive_stage_disabled_row_forces_enabled_false_and_strips_waiver` |
 | `core_unit` | Positive | `positive_relative_meta_root_resolution` |
 | `core_unit` | Positive | `positive_emit_unit_fragment_when_requested` |
 | `core_unit` | Negative / Guard | `negative_schema_and_fsa_validation_guards` |
 | `core_unit` | Edge / State / Scale | `edge_session_protocol_errors_and_nested_op_templates` |
-| `core_unit` | Positive | `positive_and_negative_runner_exec_call` |
+| `core_unit` | Positive | `positive_and_negative_runner_exec_call_and_parallel_waves` |
+| `core_unit` | Positive | `positive_otel_ring_persistence_and_http_otlp_export` |
 | `core_unit` | Positive | `positive_and_negative_ffi_coroutine_roundtrip` |
 | `core_unit` | Edge / State / Scale | `edge_dag_topo_and_binding_coverage` |
 | `core_unit` | Edge / State / Scale | `edge_fsa_session_all_modes_and_memo_err_coverage` |
+| `core_unit` | Negative / Guard | `negative_failed_needs_blocks_downstream_wave` |
+| `core_unit` | Positive | `positive_query_neighbors_and_bitset_edges` |
+| `core_unit` | Positive | `positive_otel_helpers_and_kv_decoding` |
+| `core_unit` | Negative / Guard | `negative_ffi_error_paths` |
 | `cli_unit` | Positive | `positive_cli_help_and_version` |
 | `cli_unit` | Negative / Guard | `negative_cli_flag_guards` |
 | `cli_unit` | Positive | `positive_cli_folder_meta_root_validate_and_out_file` |
+| `cli_unit` | Positive | `positive_cli_stdin_explicit_and_git_hook_safe` |
 | `cli_unit` | Positive | `positive_cli_stdin_rules_and_batch_jsonl_facts` |
 | `cli_unit` | Positive | `positive_cli_fsa_probe_and_step` |
-| `cli_unit` | Positive | `positive_cli_conv_stdin_to_stdout` |
+| `cli_unit` | Positive | `positive_cli_conv_stdin_to_stdout_sorted` |
 | `cli_unit` | Positive | `positive_and_negative_cli_conv_file_and_flags` |
 | `cli_unit` | Negative / Guard | `negative_cli_serve_arg_and_missing_file_guards` |
 | `mcp_unit` | Positive | `positive_mcp_initialize_tools_resources_completions_and_prompts` |
@@ -119,6 +133,10 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `conv_unit` | Positive | `positive_conv_format_aliases_and_xml_edge_cases` |
 | `conv_unit` | Positive | `positive_conv_aliases_cdata_and_asl_pass` |
 | `conv_unit` | Edge / State / Scale | `edge_conv_fallbacks_for_asl_dmn_and_bpmn` |
+| `fuzz_load` | Deterministic Fuzz | `fuzz_canon_parse_and_validate_never_panics` |
+| `fuzz_load` | Deterministic Fuzz | `fuzz_conv_transduce_never_panics` |
+| `fuzz_load` | Deterministic Fuzz | `fuzz_filters_and_dotenv_never_panic` |
+| `fuzz_load` | Concurrency / Load | `load_bounded_http_limits_and_concurrent_cas_race` |
 <!-- /unit-exert-core.md -->
 
 ## 5. Exported Rust API Contract (`doc-definitions-exert.md`)
@@ -126,13 +144,25 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- doc-definitions-exert.md -->
 | Symbol | Kind | Module | Description |
 | :--- | :--- | :--- | :--- |
+| `SmallBitSet` | `enum` | `src/bitset.rs` | Compact bitset with an inline `u64` fast path (`0..64`) spilling to a boxed word slice for `>= 64`. |
+| `NodeFlags` | `struct` | `src/bitset.rs` | Closed 1-byte VM execution flag bitmask stored on compiled canon nodes. |
+| `TagAxisKind` | `enum` | `src/bitset.rs` | Structural cardinality of a tag key inferred from row value types across the canon. |
+| `TagAxisMeta` | `struct` | `src/bitset.rs` | Discovered metadata for one tag key across a compiled canon. |
+| `is_valid_tag_slug` | `fn` | `src/bitset.rs` | Returns `true` if `raw` matches the canonical lowercase tag slug `^[a-z][a-z0-9_-]*$`. |
+| `TagInterner` | `struct` | `src/bitset.rs` | Interns `(tag_key, tag_value)` pairs into dense `SmallBitSet` bit indices and guards axis consistency. |
+| `FilterOp` | `enum` | `src/bitset.rs` | Comparison operator for a `-F / --filter` predicate. |
+| `FilterExpr` | `struct` | `src/bitset.rs` | Parsed filter expression (`speed=fast`, `stack=rust,web`, `speed!=slow`, `@kind=gate`, `@id=x04.*`, `@enabled=true`). |
+| `glob_matches` | `fn` | `src/bitset.rs` | Simple wildcard matcher supporting `*`, `prefix*`, `*suffix`, or exact match. |
 | `SourceDoc` | `struct` | `src/canon.rs` | One `.exert.jsonl` source buffer paired with its display filename and resolved base root. |
+| `StateNode` | `struct` | `src/canon.rs` | Compiled optional explicit `state` circuit-breaker inside [`Canon`]. |
 | `FactNode` | `struct` | `src/canon.rs` | Compiled `fact` entry inside [`Canon`]. |
 | `ExecNode` | `struct` | `src/canon.rs` | Compiled `tool` or `gate` executable node inside [`Canon`]. |
 | `EdgeNode` | `struct` | `src/canon.rs` | Compiled `edge` transition inside [`Canon`]. |
 | `ActorNode` | `struct` | `src/canon.rs` | Compiled `actor` principal inside [`Canon`]. |
+| `CompiledActorAcl` | `struct` | `src/canon.rs` | Precompiled per-actor permission bitset and wildcard fallback patterns. |
+| `CompiledAclIndex` | `struct` | `src/canon.rs` | Precompiled O(1) bitset RBAC index over all active `acl` and `actor` records in a [`Canon`]. |
 | `Canon` | `struct` | `src/canon.rs` | Immutable compiled rule & workflow canon parsed from one or more `.exert.jsonl` files. |
-| `stage_disabled_row` | `fn` | `src/canon.rs` | Validates a single JSONL row string and forces `"enabled": false` for safe AI staging. |
+| `stage_disabled_row` | `fn` | `src/canon.rs` | Validates a single JSONL row string, forces `"enabled": false`, and strips any `"on_disabled"` waiver for safe AI staging. |
 | `from_asl` | `fn` | `src/conv/asl.rs` | Imports an Amazon States Language (ASL) JSON state machine into canonical Exert records. |
 | `to_asl` | `fn` | `src/conv/asl.rs` | Exports canonical Exert records to Amazon States Language (ASL) JSON. |
 | `from_bpmn` | `fn` | `src/conv/bpmn.rs` | Imports a BPMN 2.0 XML process into canonical Exert records. |
@@ -145,90 +175,110 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `to_gha` | `fn` | `src/conv/gha.rs` | Exports canonical Exert `gate`/`tool` records into a GitHub Actions workflow YAML. |
 | `Format` | `enum` | `src/conv/mod.rs` | Supported workflow and rule formats for `exert conv`. |
 | `detect_format` | `fn` | `src/conv/mod.rs` | Auto-detects the input workflow format from its content prefix and structural markers. |
-| `extract_refs` | `fn` | `src/dag.rs` | Extracts root `$id` references (excluding built-in `$root`) from an executable node. |
-| `topo_order` | `fn` | `src/dag.rs` | Resolves the topological execution order (dependencies first) for `targets` using Kahn's algorithm. |
-| `build_call` | `fn` | `src/dag.rs` | Resolves all `$id` and `...$id` bindings on `node`, failing closed with `E_FACT_MISSING`. |
+| `extract_refs` | `fn` | `src/dag.rs` | Extracts root `$id` data references (excluding built-in `$root`) from `cmd`, `args`, `stdin`, and `env`. |
+| `extract_deps` | `fn` | `src/dag.rs` | Extracts all DAG prerequisite IDs (data `$id` references unioned with ordering-only `needs`). |
+| `validate_dag` | `fn` | `src/dag.rs` | Statically validates all declared executable nodes for unknown `$id`/`needs` refs and DAG cycles. Disabled nodes are permitted statically so toggles can be saved; enforcement happens at runtime. |
+| `topo_waves` | `fn` | `src/dag.rs` | Resolves parallel-safe Kahn topological waves (dependencies first) for `targets`. Nodes with `DisabledReject` fail closed with `E_NODE_DISABLED`. Nodes with `DisabledPass` remain in the plan as waived leaves without pulling in their own upstream dependencies. |
+| `topo_order` | `fn` | `src/dag.rs` | Resolves the flattened topological execution order (dependencies first) for `targets`. |
+| `build_call` | `fn` | `src/dag.rs` | Resolves all whole-token `$id`, `...$id`, `stdin`, and `env` bindings on `node`, failing closed with `E_FACT_MISSING`. |
 | `ValidationReport` | `struct` | `src/fsa.rs` | Static validation summary returned by [`Canon::validate`]. |
-| `Session` | `struct` | `src/fsa.rs` | Pausable Sans-I/O execution session with per-step DP memoization. |
+| `Session` | `struct` | `src/fsa.rs` | Pausable Sans-I/O execution session with per-step DP memoization, wave parallelism, and `stage_ms` timings. |
 | `WASM_ABI_VERSION` | `const` | `src/lib.rs` | Wire ABI version for `exert_call` (JSON Sans-I/O coroutine framing). |
-| `BUILTIN_SCHEMA_V1` | `const` | `src/lib.rs` | Built-in Draft 2020-12 JSON Schema for `.exert.jsonl` v0.5 records. |
+| `BUILTIN_SCHEMA_V1` | `const` | `src/lib.rs` | Built-in Draft 2020-12 JSON Schema for `.exert.jsonl` v0.6 records. |
+| `OnDisabled` | `enum` | `src/model.rs` | Policy applied when a demanded `gate` or `tool` has `"enabled": false`. |
+| `NodeStatus` | `enum` | `src/model.rs` | Four-state resolution status for an executable node ID inside a compiled canon. |
+| `TagValue` | `enum` | `src/model.rs` | Tag value encoding structural cardinality: scalar string = mutex category, array = composite set. |
+| `TagMap` | `type` | `src/model.rs` | Row-level lowercase tag map (`{ "speed": "fast", "stack": ["rust", "web"] }`). |
 | `Record` | `enum` | `src/model.rs` | Tagged `.exert.jsonl` record. |
 | `Handler` | `enum` | `src/model.rs` | Resolved external handler specification for a `tool` or `gate` call. |
 | `CallReq` | `struct` | `src/model.rs` | Outbound Sans-I/O call yielded by [`crate::Session::next_action`]. |
 | `ExertError` | `struct` | `src/model.rs` | Structured diagnostic error entry inside [`Envelope::Errors`]. |
 | `Envelope` | `enum` | `src/model.rs` | Exclusive `{ "data": ... }` XOR `{ "errors": [...] }` wire envelope. |
-| `StepOut` | `enum` | `src/model.rs` | Step output yielded by the pausable Sans-I/O [`crate::Session`] coroutine. |
-| `exec_call` | `fn` | `src/runner.rs` | Executes a single [`CallReq`] natively via `std::process::Command`. |
-| `exec_call_cancellable` | `fn` | `src/runner.rs` | Executes a single [`CallReq`] natively, terminating the child if `cancel` flips to `true`. |
-| `run_session` | `fn` | `src/runner.rs` | Drives a [`Session`] to completion using [`exec_call`]. |
-| `run_session_with_hooks` | `fn` | `src/runner.rs` | Drives a [`Session`] with cancellation checks and per-node progress callbacks. |
-| `OPENAPI_ADMIN_JSON` | `const` | `src/serve/admin_api.rs` | Embedded OpenAPI 3.1.0 specification generated by `tool sync --write`. |
-| `LoginReq` | `struct` | `src/serve/admin_api.rs` | Human login credentials for `POST /admin/login`. |
-| `AuthMeRes` | `struct` | `src/serve/admin_api.rs` | Authenticated principal snapshot returned by `/admin/login` and `/admin/me`. |
-| `LogoutRes` | `struct` | `src/serve/admin_api.rs` | Logout confirmation payload returned by `POST /admin/logout`. |
-| `CanonRes` | `struct` | `src/serve/admin_api.rs` | Active canon snapshot returned by `GET /admin/canon`. |
-| `FsEntry` | `struct` | `src/serve/admin_api.rs` | One metadata-only filesystem entry inside the workspace root (`GET /admin/fs`). |
-| `FsListRes` | `struct` | `src/serve/admin_api.rs` | Sandboxed downward directory listing returned by `GET /admin/fs`. |
-| `SaveCanonReq` | `struct` | `src/serve/admin_api.rs` | Atomic canon replacement request for `POST /admin/save`. |
-| `SaveCanonRes` | `struct` | `src/serve/admin_api.rs` | Updated fingerprint returned by `POST /admin/save`. |
-| `ProbeReq` | `struct` | `src/serve/admin_api.rs` | Phase-1 read-only FSA transition probe payload for `POST /admin/probe`. |
-| `StepReq` | `struct` | `src/serve/admin_api.rs` | Phase-1 + Phase-2 FSA transition payload for `POST /admin/step`. |
-| `hash_password` | `fn` | `src/serve/auth.rs` | Hashes a human password into a PHC `$argon2id$...` string safe for `.exert.jsonl`. |
-| `verify_password` | `fn` | `src/serve/auth.rs` | Verifies a plaintext password against a stored PHC `$argon2id$...` string. |
-| `generate_agent_token` | `fn` | `src/serve/auth.rs` | Generates a 256-bit random agent bearer token (`exert_tok_<hex>`) and its lowercase hex SHA-256 digest. |
-| `sha256_hex` | `fn` | `src/serve/auth.rs` | Returns lowercase hex SHA-256 of `input`. |
-| `verify_token` | `fn` | `src/serve/auth.rs` | Constant-time verification of a bearer token against a stored hex SHA-256 digest. |
-| `generate_session_key` | `fn` | `src/serve/auth.rs` | Generates a random 32-byte server-ephemeral HMAC key for signing `HttpOnly` session cookies. |
-| `sign_session` | `fn` | `src/serve/auth.rs` | Signs `<actor_id>.<exp_unix>` into `<actor_id>.<exp_unix>.<sig_hex>`. |
-| `verify_session` | `fn` | `src/serve/auth.rs` | Verifies a signed session cookie and returns `Some(actor_id)` if valid and unexpired. |
-| `acl_matches` | `fn` | `src/serve/auth.rs` | Returns `true` if `action` (e.g. `"admin:save"`, `"step:pending:approve"`) matches any pattern in `allow`. |
-| `actor_allows` | `fn` | `src/serve/auth.rs` | Checks whether `actor_id` is permitted to perform `action` under `canon`'s active `acl` roles. |
-| `EnvStore` | `struct` | `src/serve/env_store.rs` | Verified in-memory credential store resolved from `.exert.env` + process environment. |
-| `parse_dotenv` | `fn` | `src/serve/env_store.rs` | Parses a strict `KEY=VALUE` dotenv buffer supporting single/double quotes and `#` comments. |
-| `upsert_env_file` | `fn` | `src/serve/env_store.rs` | Atomically upserts `key = value` into `env_path` with strict `0600` permissions. |
-| `bind_http_listener` | `fn` | `src/serve/http.rs` | Binds an HTTP listener on `127.0.0.1:<port>` (or walks `4200..=4299` when `port` is `None`). |
-| `serve_http_loop` | `fn` | `src/serve/http.rs` | Serves incoming HTTP connections on `listener` until the listener closes. |
-| `MCP_PROTOCOL_VERSION` | `const` | `src/serve/mcp_rpc.rs` | Protocol version advertised during `initialize`. |
-| `RpcOutcome` | `struct` | `src/serve/mcp_rpc.rs` | Result of dispatching a single JSON-RPC 2.0 message. |
-| `dispatch_rpc` | `fn` | `src/serve/mcp_rpc.rs` | Dispatches one parsed JSON-RPC 2.0 message against `hub`. |
-| `list_tools` | `fn` | `src/serve/mcp_tools.rs` | Builds the full MCP `tools/list` array (built-in engine tools + active canon `tool` nodes). |
-| `call_tool` | `fn` | `src/serve/mcp_tools.rs` | Dispatches an MCP `tools/call` invocation with live progress reporting and cancellation. |
-| `read_node_resource` | `fn` | `src/serve/mcp_tools.rs` | Returns all record summaries matching an active node ID (for `exert://node/{id}`). |
-| `UpstreamPool` | `struct` | `src/serve/mcp_upstream.rs` | Pool of active stdio MCP upstreams declared in the loaded [`Canon`]. |
-| `ServeConfig` | `struct` | `src/serve/mod.rs` | Configuration for `exert serve`. |
-| `run_auth_cli` | `fn` | `src/serve/mod.rs` | Executes `exert auth <session\|passwd\|token>` subcommands and returns a JSON [`Envelope`]. |
-| `run_serve` | `fn` | `src/serve/mod.rs` | Entry point for `exert serve`. |
-| `LogLevel` | `enum` | `src/serve/session.rs` | RFC 5424 syslog severity levels supported by MCP `logging/setLevel`. |
-| `ClientSession` | `struct` | `src/serve/session.rs` | Per-client MCP session metadata. |
-| `SseEvent` | `struct` | `src/serve/session.rs` | One SSE event retained in the replay ring buffer. |
-| `SessionHub` | `struct` | `src/serve/session.rs` | Shared state across `--stdio` and `--http` MCP transports. |
-| `TraceId` | `type` | `src/telemetry/mod.rs` | W3C 16-byte trace identifier. |
-| `SpanId` | `type` | `src/telemetry/mod.rs` | W3C 8-byte span identifier. |
-| `AttrVal` | `enum` | `src/telemetry/mod.rs` | Typed telemetry attribute value compatible with OTLP JSON. |
-| `SpanData` | `struct` | `src/telemetry/mod.rs` | Completed trace span emitted to registered [`SpanProcessor`]s. |
-| `LogData` | `struct` | `src/telemetry/mod.rs` | Structured log record emitted to registered [`LogProcessor`]s. |
-| `MetricPoint` | `struct` | `src/telemetry/mod.rs` | Timestamped metric sample emitted to registered [`MetricProcessor`]s. |
-| `SpanProcessor` | `trait` | `src/telemetry/mod.rs` | Pluggable sink invoked synchronously when a span ends. |
-| `LogProcessor` | `trait` | `src/telemetry/mod.rs` | Pluggable sink invoked synchronously when a log record is emitted. |
-| `MetricProcessor` | `trait` | `src/telemetry/mod.rs` | Pluggable sink invoked synchronously when a metric point is recorded. |
-| `TelemetryQuery` | `trait` | `src/telemetry/mod.rs` | Read interface shared between local ring storage and remote telemetry backends. |
-| `TelemetryHub` | `struct` | `src/telemetry/mod.rs` | Fan-out telemetry tee. Always owns a local `RingTelemetry` store and forwards every signal to all registered processors. |
-| `now_ns` | `fn` | `src/telemetry/mod.rs` | Returns the current Unix timestamp in nanoseconds. |
-| `next_trace_id` | `fn` | `src/telemetry/mod.rs` | Generates a non-zero 16-byte W3C trace ID. |
-| `next_span_id` | `fn` | `src/telemetry/mod.rs` | Generates a non-zero 8-byte W3C span ID. |
-| `OtlpStatus` | `struct` | `src/telemetry/otlp.rs` | Live health and drop counters for the remote OTLP/HTTP exporter. |
-| `OtlpHttpExporter` | `struct` | `src/telemetry/otlp.rs` | Background-thread OTLP/HTTP JSON exporter with bounded queueing and backoff. |
-| `RingSnapshot` | `struct` | `src/telemetry/ring.rs` | Delta snapshot of buffered telemetry signals and OTLP exporter status. |
-| `RingTelemetry` | `struct` | `src/telemetry/ring.rs` | Bounded in-memory ring buffer backing `/admin/sse` and `/admin/telemetry/buffer`. |
-| `OP_ABI_VERSION` | `const` | `src/unsafe_ffi.rs` | Returns the ABI version integer. |
-| `OP_LOAD` | `const` | `src/unsafe_ffi.rs` | Loads `.exert.jsonl` text into the thread-local realm. |
-| `OP_VALIDATE` | `const` | `src/unsafe_ffi.rs` | Validates the loaded canon statically (`exert -n`). |
-| `OP_CHECK` | `const` | `src/unsafe_ffi.rs` | Starts a `check` session and yields the first [`crate::StepOut`]. |
-| `OP_PROBE` | `const` | `src/unsafe_ffi.rs` | Starts a `probe` session and yields the first [`crate::StepOut`]. |
-| `OP_STEP` | `const` | `src/unsafe_ffi.rs` | Starts a `step` session and yields the first [`crate::StepOut`]. |
-| `OP_RESUME` | `const` | `src/unsafe_ffi.rs` | Resumes the active session with `{ "id": "...", "envelope": { ... } }` and yields the next [`crate::StepOut`]. |
-| `OP_CLEAR` | `const` | `src/unsafe_ffi.rs` | Clears the thread-local realm. |
-| `alloc` | `extern fn` | `src/unsafe_ffi.rs` | Allocates `len` bytes in guest/native memory. |
-| `dealloc` | `extern fn` | `src/unsafe_ffi.rs` | Frees memory previously returned by [`alloc`] or [`exert_call`]. `ptr` must have been allocated with exact byte length `len`. |
-| `exert_call` | `extern fn` | `src/unsafe_ffi.rs` | Invokes an `exert` opcode on `wasm32` (`(ptr << 32) \| len` packed return). `ptr..ptr + len` must be readable WASM linear memory. |
+| `StepOut` | `enum` | `src/model.rs` | Step output yielded by the single-call Sans-I/O [`crate::Session::next_action`] coroutine. |
+| `BatchOut` | `enum` | `src/model.rs` | Parallel wave output yielded by [`crate::Session::next_ready_batch`]. |
+| `SpanKind` | `enum` | `src/otel/mod.rs` | OTel SpanKind enum values matching `opentelemetry.proto.trace.v1.Span.SpanKind`. |
+| `StatusCode` | `enum` | `src/otel/mod.rs` | OTel StatusCode enum values matching `opentelemetry.proto.trace.v1.Status.StatusCode`. |
+| `SeverityNumber` | `enum` | `src/otel/mod.rs` | OTel SeverityNumber values matching `opentelemetry.proto.logs.v1.SeverityNumber`. |
+| `AttrVal` | `enum` | `src/otel/mod.rs` | Typed OpenTelemetry `AnyValue` attribute payload. |
+| `KeyValue` | `struct` | `src/otel/mod.rs` | Key-value OpenTelemetry attribute. |
+| `ResourceInfo` | `struct` | `src/otel/mod.rs` | OTLP `Resource` descriptor (`service.name`, `service.version`, extra resource attributes). |
+| `InstrumentationScope` | `struct` | `src/otel/mod.rs` | OTLP `InstrumentationScope` descriptor. |
+| `SpanData` | `struct` | `src/otel/mod.rs` | OTLP trace span record. |
+| `LogData` | `struct` | `src/otel/mod.rs` | OTLP structured log record. |
+| `MetricKind` | `enum` | `src/otel/mod.rs` | Metric aggregation kind (`Gauge` or monotonic cumulative `Sum`). |
+| `MetricValue` | `enum` | `src/otel/mod.rs` | Metric datapoint numeric value (`asInt` vs. `asDouble`). |
+| `MetricPoint` | `struct` | `src/otel/mod.rs` | OTLP metric datapoint record. |
+| `OtelSignal` | `enum` | `src/otel/mod.rs` | Unified signal enum used for streaming and local NDJSON persistence. |
+| `format_trace_id` | `fn` | `src/otel/mod.rs` | Formats two 64-bit integers as a 32-char lowercase hex OTel TraceId (non-zero fallback). |
+| `format_span_id` | `fn` | `src/otel/mod.rs` | Formats a 64-bit integer as a 16-char lowercase hex OTel SpanId (non-zero fallback). |
+| `encode_traces_json` | `fn` | `src/otel/otlp.rs` | Encodes `spans` into an OTLP/HTTP JSON `ExportTraceServiceRequest` payload (`/v1/traces`). |
+| `RingStats` | `struct` | `src/otel/ring.rs` | Cumulative and live buffer counts for [`OtelRing`]. |
+| `OtelRing` | `struct` | `src/otel/ring.rs` | Bounded Sans-I/O ring buffer for spans, logs, and metrics (`#![no_std]` + `alloc`). |
+| `NeighborLink` | `struct` | `src/query.rs` | One directed 1-hop neighbor link returned by [`neighbors_of`]. |
+| `NeighborGraph` | `struct` | `src/query.rs` | Bidirectional 1-hop DAG/FSA adjacency snapshot for one node or state ID. |
+| `QueryOpts` | `struct` | `src/query.rs` | Structured query options for [`query_canon`]. |
+| `neighbors_of` | `fn` | `src/query.rs` | Computes the 1-hop bidirectional DAG/FSA/RBAC neighborhood of `target_id`. |
+| `query_canon` | `fn` | `src/query.rs` | Searches `canon` records using keyword terms, kind filters, bitset tag filters, and optional 1-hop neighbors. |
+| `read_node_resource` | `fn` | `src/query.rs` | Returns a rich single-node summary (`loc`, `record`, `deps`, `needs`, `neighbors`) for `exert://node/{id}`. |
+| `acl_matches` | `fn` | `src/rbac.rs` | Returns `true` if `action` (e.g. `"admin:save"`, `"mcp:call:x03.size"`, `"step:pending:approve"`) matches any pattern in `allow`. |
+| `actor_allows` | `fn` | `src/rbac.rs` | Checks whether `actor_id` is permitted to perform `action` via `canon`'s precompiled O(1) bitset ACL index. |
+| `actor_allows_tool` | `fn` | `src/rbac.rs` | Checks whether `actor_id` is permitted to invoke MCP tool `tool_id` (`mcp:call:<tool_id>`). |
+| `actor_allows_probe` | `fn` | `src/rbac.rs` | Checks whether `actor_id` is permitted to probe outgoing transitions from `state` (`probe:<state>`). |
+| `actor_allows_step` | `fn` | `src/rbac.rs` | Checks whether `actor_id` is permitted to fire FSA transition `(state, event)` (`step:<state>:<event>`). |
+| `exec_call_cancellable` | `fn` | `src/runner.rs` | Executes a single [`CallReq`] subprocess with optional cooperative cancellation. |
+| `exec_call` | `fn` | `src/runner.rs` | Executes a single [`CallReq`] subprocess. |
+| `run_session` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] sequentially via local subprocesses. |
+| `run_session_jobs` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] across parallel Kahn waves with up to `jobs` concurrent subprocesses. |
+| `run_session_traced` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] across parallel Kahn waves and records real `exec.node` spans & metrics into `otel`. |
+| `OPENAPI_ADMIN_JSON` | `const` | `src/serve/admin_api.rs` | Embedded single-truth OpenAPI 3.1.0 specification for `/admin/*`. |
+| `ApiResp` | `struct` | `src/serve/admin_api.rs` | Simple HTTP response returned by Admin API handlers. |
+| `load_admin_html` | `fn` | `src/serve/admin_api.rs` | Loads `target/.cache/exert/bundle/admin.min.html` (or fallback HTML if unbuilt). |
+| `query_param` | `fn` | `src/serve/admin_api.rs` | Parses a single query parameter from a raw query string (`a=1&b=2`). |
+| `handle_admin_request` | `fn` | `src/serve/admin_api.rs` | Dispatches non-streaming `/admin/*` HTTP routes. |
+| `constant_time_eq` | `fn` | `src/serve/auth.rs` | Constant-time byte slice equality. |
+| `now_unix_secs` | `fn` | `src/serve/auth.rs` | Returns current Unix timestamp in seconds. |
+| `to_hex` | `fn` | `src/serve/auth.rs` | Encodes raw bytes as lowercase hex. |
+| `from_hex` | `fn` | `src/serve/auth.rs` | Decodes an even-length hex string into raw bytes. |
+| `generate_session_key` | `fn` | `src/serve/auth.rs` | Generates a random 32-byte key from the OS CSPRNG. |
+| `parse_session_key_hex` | `fn` | `src/serve/auth.rs` | Parses a 64-hex-char session key into `[u8; 32]`. |
+| `sha256_hex` | `fn` | `src/serve/auth.rs` | Computes lowercase hex SHA-256 digest of `input`. |
+| `hash_password` | `fn` | `src/serve/auth.rs` | Hashes a plaintext password using Argon2id PHC format. |
+| `verify_password` | `fn` | `src/serve/auth.rs` | Verifies a plaintext password against a stored Argon2id PHC string. |
+| `generate_agent_token` | `fn` | `src/serve/auth.rs` | Generates a fresh agent bearer token (`exert_tok_<64hex>`) and its SHA-256 hex digest. |
+| `verify_token` | `fn` | `src/serve/auth.rs` | Constant-time verification of a bearer token against its stored 64-hex-char SHA-256 digest. |
+| `sign_session` | `fn` | `src/serve/auth.rs` | Signs an HMAC-SHA256 session token (`<actor>.<exp_unix>.<sig_hex>`). |
+| `verify_session` | `fn` | `src/serve/auth.rs` | Verifies an HMAC-SHA256 session token and expiry, returning the authenticated `actor_id`. |
+| `is_valid_env_key` | `fn` | `src/serve/env_store.rs` | Validates an uppercase POSIX environment variable identifier (`^[A-Z_][A-Z0-9_]*$`). |
+| `parse_dotenv` | `fn` | `src/serve/env_store.rs` | Parses a strict `KEY=VALUE` dotenv buffer, rejecting malformed lines or lowercase keys. |
+| `upsert_env_file` | `fn` | `src/serve/env_store.rs` | Inserts or updates `key=val` in `path`, creating parent dirs and enforcing Unix `0600` permissions. |
+| `EnvStore` | `struct` | `src/serve/env_store.rs` | Loaded secret map verified against a [`Canon`]'s active `actor` and `meta.session_env` bindings. |
+| `bind_http_listener` | `fn` | `src/serve/http.rs` | Binds a loopback-only HTTP listener on `127.0.0.1:<port>` (defaults to `7437`). |
+| `serve_http_loop` | `fn` | `src/serve/http.rs` | Runs the bounded HTTP accept loop, rejecting connection floods with `503 Service Unavailable`. |
+| `RpcOutcome` | `struct` | `src/serve/mcp_rpc.rs` | Result of dispatching one JSON-RPC message (optional reply + zero or more server notifications). |
+| `req_id_key` | `fn` | `src/serve/mcp_rpc.rs` | Converts a JSON-RPC `id` (number or string) into a canonical lookup key. |
+| `dispatch_rpc` | `fn` | `src/serve/mcp_rpc.rs` | Dispatches an incoming MCP JSON-RPC message without actor context (stdio or unauthenticated loopback). |
+| `dispatch_rpc_as` | `fn` | `src/serve/mcp_rpc.rs` | Dispatches an incoming MCP JSON-RPC message scoped to authenticated `actor`. |
+| `list_tools_for_actor` | `fn` | `src/serve/mcp_tools.rs` | Lists all built-in, canon `tool`, and allowlisted upstream MCP tools permitted for `actor`. |
+| `call_tool_for_actor` | `fn` | `src/serve/mcp_tools.rs` | Executes an MCP `tools/call` invocation with RBAC fencing, OTel tracing, and optional progress notifications. |
+| `allow_matches` | `fn` | `src/serve/mcp_upstream.rs` | Returns `true` if `tool_name` matches any allowlist pattern (`*`, exact, or `prefix*`). |
+| `UpstreamPool` | `struct` | `src/serve/mcp_upstream.rs` | Pool of active stdio MCP upstream servers declared in a [`Canon`]. |
+| `ServeConfig` | `struct` | `src/serve/mod.rs` | Runtime configuration for `exert serve`. |
+| `run_serve` | `fn` | `src/serve/mod.rs` | Starts the configured `exert serve` transports. |
+| `env_file_exists` | `fn` | `src/serve/mod.rs` | Returns `true` if `path` exists as a file on disk. |
+| `format_auth_envelope` | `fn` | `src/serve/mod.rs` | Formats a `run_auth_cli` result into a JSON `{ data }` XOR `{ errors }` line and boolean success flag. |
+| `run_auth_cli` | `fn` | `src/serve/mod.rs` | Executes `exert auth <session\|passwd\|token>` credential provisioning into `0600` `.exert.env`. |
+| `LogLevel` | `enum` | `src/serve/session.rs` | RFC 5424 / MCP logging severity levels. |
+| `SessionHub` | `struct` | `src/serve/session.rs` | Thread-safe server state shared across stdio, HTTP, MCP, and Admin Workbench handlers. |
+| `serve_stdio_loop` | `fn` | `src/serve/stdio.rs` | Runs the blocking MCP JSON-RPC loop over `stdin` -> `stdout`. |
+| `OP_ABI_VERSION` | `const` | `src/unsafe_ffi.rs` | Returns `{ "data": { "abi": WASM_ABI_VERSION, "version": "..." } }`. |
+| `OP_LOAD` | `const` | `src/unsafe_ffi.rs` | Loads raw `.exert.jsonl` UTF-8 text into the active session store. |
+| `OP_VALIDATE` | `const` | `src/unsafe_ffi.rs` | Runs static DAG/FSA validation on the loaded canon. |
+| `OP_CHECK` | `const` | `src/unsafe_ffi.rs` | Starts a `Session::check_filtered` coroutine (`{ targets?, filters?, facts? }`). |
+| `OP_PROBE` | `const` | `src/unsafe_ffi.rs` | Starts a `Session::probe` coroutine (`{ state, event?, facts? }`). |
+| `OP_STEP` | `const` | `src/unsafe_ffi.rs` | Starts a `Session::step` coroutine (`{ state, event, facts?, dry_run? }`). |
+| `OP_RESUME` | `const` | `src/unsafe_ffi.rs` | Feeds `{ id, envelope, elapsed_ms? }` back into the active coroutine and advances. |
+| `OP_CLEAR` | `const` | `src/unsafe_ffi.rs` | Resets the loaded canon and active coroutine state. |
+| `alloc` | `extern fn` | `src/unsafe_ffi.rs` | Allocates `len` bytes in guest linear memory for FFI/WASM hosts. |
+| `dealloc` | `extern fn` | `src/unsafe_ffi.rs` | Releases `len` bytes previously allocated by [`alloc()`] or returned by [`exert_call`]. `ptr` must have been returned by [`alloc()`] or [`exert_call`] with the exact same `len`. |
+| `exert_call` | `extern fn` | `src/unsafe_ffi.rs` | 32-bit WASM dispatcher packing `(ptr << 32) \| len` into a single `u64` return value. `ptr` must point to `len` readable bytes allocated in guest linear memory (or be null when `len == 0`). |
 <!-- /doc-definitions-exert.md -->

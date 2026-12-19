@@ -1,7 +1,7 @@
 //! CMMN 1.1 XML Case Plan <-> `.exert.jsonl` record transducer.
 
 use crate::conv::xml::{parse_xml, xml_escape};
-use crate::model::{ExertError, Record};
+use crate::model::{ExertError, OnDisabled, Record};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -44,13 +44,16 @@ pub fn from_cmmn(input: &str) -> Result<Vec<Record>, ExertError> {
         records.push(Record::Gate {
             id: gid,
             enabled: true,
+            on_disabled: OnDisabled::Reject,
             r#override: false,
             cmd: None,
             op: Some(String::from("cmmn.sentry")),
             args: Some(alloc::vec![Value::String(cond)]),
             stdin: None,
+            env: BTreeMap::new(),
+            needs: Vec::new(),
             timeout_ms: None,
-            global: Some(false),
+            tags: BTreeMap::new(),
             desc: None,
         });
     }
@@ -66,12 +69,16 @@ pub fn from_cmmn(input: &str) -> Result<Vec<Record>, ExertError> {
                 records.push(Record::Tool {
                     id: tid,
                     enabled: true,
+                    on_disabled: OnDisabled::Reject,
                     r#override: false,
                     cmd: None,
                     op: Some(format!("cmmn.{tag}")),
                     args: Some(alloc::vec![Value::String(id.to_string())]),
                     stdin: None,
+                    env: BTreeMap::new(),
+                    needs: Vec::new(),
                     timeout_ms: None,
+                    tags: BTreeMap::new(),
                     desc: n.attr("name").map(String::from),
                 });
             }
@@ -107,6 +114,7 @@ pub fn from_cmmn(input: &str) -> Result<Vec<Record>, ExertError> {
             gates,
             effects,
             fault_to: None,
+            tags: BTreeMap::new(),
             desc: None,
         });
     }

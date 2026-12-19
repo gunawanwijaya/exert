@@ -1,4 +1,4 @@
-//! MCP server (`exert serve`): cancel-aware `--stdio` and Streamable HTTP (`--http`).
+//! MCP 2025-11-25 server (`--stdio` / bounded `--http`), embedded Admin Workbench, and `exert auth` CLI.
 
 pub mod admin_api;
 pub mod auth;
@@ -8,323 +8,208 @@ pub mod mcp_rpc;
 pub mod mcp_tools;
 pub mod mcp_upstream;
 pub mod session;
+pub mod stdio;
 
 use crate::model::{Envelope, ExertError};
-use crate::serve::http::{bind_http_listener, serve_http_loop};
-use crate::serve::mcp_rpc::{dispatch_rpc, req_id_key};
-use crate::serve::session::SessionHub;
+use auth::{generate_agent_token, generate_session_key, hash_password, to_hex};
+use env_store::{is_valid_env_key, upsert_env_file};
+use http::{bind_http_listener, serve_http_loop};
 use serde_json::{Value, json};
-use std::io::{self, BufRead, IsTerminal, Read, Write};
+use session::SessionHub;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc;
 use std::thread;
 
-/// Configuration for `exert serve`.
-#[derive(Debug, Clone, Default)]
+/// Runtime configuration for `exert serve`.
+#[derive(Debug, Clone)]
 pub struct ServeConfig {
-    /// Canon file/folder specs from `-f`.
+    /// Rule `.jsonl` files or directories to load.
     pub files: Vec<String>,
-    /// Optional explicit `.exert.env` path override from `--env-file`.
-    pub env_file: Option<PathBuf>,
-    /// Force HTTP+SSE mode.
-    pub http: bool,
-    /// Force stdio JSON-RPC 2.0 mode.
+    /// Enable stdio JSON-RPC transport.
     pub stdio: bool,
-    /// Optional explicit loopback port (`0` = ephemeral).
+    /// Enable loopback HTTP transport (`/mcp` + `/admin`).
+    pub http: bool,
+    /// Optional TCP port for HTTP transport (default `7437`).
     pub port: Option<u16>,
+    /// Optional explicit `.exert.env` path.
+    pub env_file: Option<String>,
 }
 
-fn is_valid_env_key(k: &str) -> bool {
-    let mut chars = k.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !(first.is_ascii_uppercase() || first == '_') {
-        return false;
+/// Starts the configured `exert serve` transports.
+pub fn run_serve(cfg: ServeConfig) -> Result<(), Vec<ExertError>> {
+    let hub = SessionHub::open_with_env(cfg.files, cfg.env_file.map(PathBuf::from))?;
+
+    if cfg.http && cfg.stdio {
+        let (listener, addr) = bind_http_listener(cfg.port).map_err(|e| vec![e])?;
+        eprintln!("exert admin & mcp http listening on http://{addr}/admin");
+        let hub_http = Arc::clone(&hub);
+        thread::spawn(move || serve_http_loop(hub_http, listener));
+        stdio::serve_stdio_loop(&hub);
+        hub.otel.shutdown();
+        return Ok(());
     }
-    chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-}
 
-fn hex_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{b:02x}");
+    if cfg.http {
+        let (listener, addr) = bind_http_listener(cfg.port).map_err(|e| vec![e])?;
+        eprintln!("exert admin & mcp http listening on http://{addr}/admin");
+        serve_http_loop(Arc::clone(&hub), listener);
+        hub.otel.shutdown();
+        return Ok(());
     }
-    out
+
+    stdio::serve_stdio_loop(&hub);
+    hub.otel.shutdown();
+    Ok(())
 }
 
-/// Executes `exert auth <session|passwd|token>` subcommands and returns a JSON [`Envelope`].
-pub fn run_auth_cli(args: &[String]) -> Result<Value, ExertError> {
+/// Returns `true` if `path` exists as a file on disk.
+pub fn env_file_exists(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// Formats a `run_auth_cli` result into a JSON `{ data }` XOR `{ errors }` line and boolean success flag.
+pub fn format_auth_envelope(res: Result<Value, Vec<ExertError>>) -> (String, bool) {
+    match res {
+        Ok(data) => (
+            serde_json::to_string(&Envelope::ok(data)).unwrap_or_default(),
+            true,
+        ),
+        Err(errs) => (
+            serde_json::to_string(&Envelope::err(errs)).unwrap_or_default(),
+            false,
+        ),
+    }
+}
+
+/// Executes `exert auth <session|passwd|token>` credential provisioning into `0600` `.exert.env`.
+pub fn run_auth_cli(args: &[String]) -> Result<Value, Vec<ExertError>> {
     let Some(sub) = args.first().map(String::as_str) else {
-        return Err(ExertError::new(
+        return Err(vec![ExertError::new(
             "E_CLI",
             None,
-            "expected auth subcommand: session | passwd | token",
-        ));
+            "exert auth requires a subcommand: session | passwd | token",
+        )]);
     };
 
-    let mut actor: Option<String> = None;
     let mut env_key: Option<String> = None;
     let mut env_file = PathBuf::from(".exert.env");
     let mut password_stdin = false;
+    let mut positional: Vec<String> = Vec::new();
 
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
             "--env" => {
                 i += 1;
-                env_key =
-                    Some(args.get(i).cloned().ok_or_else(|| {
-                        ExertError::new("E_CLI", None, "expected KEY after --env")
-                    })?);
+                env_key = args.get(i).cloned();
             }
             "--env-file" => {
                 i += 1;
-                let p = args.get(i).ok_or_else(|| {
-                    ExertError::new("E_CLI", None, "expected PATH after --env-file")
-                })?;
-                env_file = PathBuf::from(p);
+                if let Some(p) = args.get(i) {
+                    env_file = PathBuf::from(p);
+                }
             }
-            "--password-stdin" => {
-                password_stdin = true;
-            }
+            "--password-stdin" => password_stdin = true,
             flag if flag.starts_with('-') => {
-                return Err(ExertError::new(
+                return Err(vec![ExertError::new(
                     "E_CLI",
                     None,
                     format!("unknown auth flag '{flag}'"),
-                ));
+                )]);
             }
-            pos if actor.is_none() && (sub == "passwd" || sub == "token") => {
-                actor = Some(pos.to_string());
-            }
-            extra => {
-                return Err(ExertError::new(
-                    "E_CLI",
-                    None,
-                    format!("unexpected positional argument '{extra}'"),
-                ));
-            }
+            val => positional.push(val.to_string()),
         }
         i += 1;
     }
 
     let Some(key) = env_key else {
-        return Err(ExertError::new(
+        return Err(vec![ExertError::new(
             "E_CLI",
             None,
-            "explicit --env <ENV_KEY> is required (no implicit env names)",
-        ));
+            "exert auth requires --env <UPPERCASE_ENV_KEY>",
+        )]);
     };
     if !is_valid_env_key(&key) {
-        return Err(ExertError::new(
+        return Err(vec![ExertError::new(
             "E_INVALID_ENV_KEY",
             Some(key.clone()),
             format!("env key '{key}' must match ^[A-Z_][A-Z0-9_]*$"),
-        ));
+        )]);
     }
 
     match sub {
         "session" => {
-            let raw_key = auth::generate_session_key();
-            let hex_key = hex_encode(&raw_key);
-            env_store::upsert_env_file(&env_file, &key, &hex_key)
-                .map_err(|m| ExertError::new("E_IO", Some(env_file.display().to_string()), m))?;
+            let secret_hex = to_hex(&generate_session_key());
+            upsert_env_file(&env_file, &key, &secret_hex).map_err(|e| vec![e])?;
             Ok(json!({
-                "subcommand": "session",
-                "env_file": env_file.display().to_string(),
                 "env_key": key,
-                "mode": "0600",
-                "jsonl_hint": { "kind": "meta", "session_env": key }
-            }))
-        }
-        "passwd" => {
-            let Some(actor_id) = actor else {
-                return Err(ExertError::new(
-                    "E_CLI",
-                    None,
-                    "exert auth passwd requires <ACTOR_ID> and --env <ENV_KEY>",
-                ));
-            };
-            let password = if password_stdin {
-                let mut buf = String::new();
-                io::stdin()
-                    .read_to_string(&mut buf)
-                    .map_err(|e| ExertError::new("E_IO", Some("stdin".into()), e.to_string()))?;
-                buf.trim_end_matches(['\r', '\n']).to_string()
-            } else if let Ok(pw) = std::env::var("EXERT_NEW_PASSWORD") {
-                pw
-            } else {
-                return Err(ExertError::new(
-                    "E_CLI",
-                    Some(actor_id),
-                    "provide password via --password-stdin or EXERT_NEW_PASSWORD env var",
-                ));
-            };
-            if password.len() < 8 {
-                return Err(ExertError::new(
-                    "E_AUTH_WEAK_PASSWORD",
-                    Some(actor_id),
-                    "password must be at least 8 characters",
-                ));
-            }
-            let phc = auth::hash_password(&password)
-                .map_err(|m| ExertError::new("E_AUTH_KDF", Some(actor_id.clone()), m))?;
-            env_store::upsert_env_file(&env_file, &key, &phc)
-                .map_err(|m| ExertError::new("E_IO", Some(env_file.display().to_string()), m))?;
-            Ok(json!({
-                "subcommand": "passwd",
-                "actor": actor_id,
                 "env_file": env_file.display().to_string(),
-                "env_key": key,
-                "mode": "0600",
-                "jsonl_hint": {
-                    "kind": "actor",
-                    "id": actor_id,
-                    "roles": ["role.admin"],
-                    "kdf_env": key
-                }
+                "mode": "0600"
             }))
         }
         "token" => {
-            let Some(actor_id) = actor else {
-                return Err(ExertError::new(
+            let Some(actor) = positional.first() else {
+                return Err(vec![ExertError::new(
                     "E_CLI",
                     None,
-                    "exert auth token requires <ACTOR_ID> and --env <ENV_KEY>",
-                ));
+                    "exert auth token requires <actor_id>",
+                )]);
             };
-            let (plain_token, sha256_hex) = auth::generate_agent_token();
-            env_store::upsert_env_file(&env_file, &key, &sha256_hex)
-                .map_err(|m| ExertError::new("E_IO", Some(env_file.display().to_string()), m))?;
+            let (raw_tok, digest) = generate_agent_token();
+            upsert_env_file(&env_file, &key, &digest).map_err(|e| vec![e])?;
             Ok(json!({
-                "subcommand": "token",
-                "actor": actor_id,
-                "token": plain_token,
-                "env_file": env_file.display().to_string(),
+                "actor": actor,
                 "env_key": key,
-                "mode": "0600",
-                "jsonl_hint": {
-                    "kind": "actor",
-                    "id": actor_id,
-                    "roles": ["role.agent"],
-                    "token_env": key
-                }
+                "env_file": env_file.display().to_string(),
+                "token": raw_tok,
+                "sha256": digest
             }))
         }
-        other => Err(ExertError::new(
+        "passwd" => {
+            let Some(actor) = positional.first() else {
+                return Err(vec![ExertError::new(
+                    "E_CLI",
+                    None,
+                    "exert auth passwd requires <actor_id>",
+                )]);
+            };
+            if !password_stdin {
+                return Err(vec![ExertError::new(
+                    "E_CLI",
+                    None,
+                    "exert auth passwd requires --password-stdin in non-interactive mode",
+                )]);
+            }
+            let mut raw = String::new();
+            io::stdin().read_to_string(&mut raw).map_err(|e| {
+                vec![ExertError::new(
+                    "E_IO",
+                    None,
+                    format!("failed reading password from stdin: {e}"),
+                )]
+            })?;
+            let pw = raw.trim_end_matches(['\r', '\n']);
+            if pw.len() < 8 {
+                return Err(vec![ExertError::new(
+                    "E_AUTH_PASSWORD",
+                    Some(actor.clone()),
+                    "password must be at least 8 characters",
+                )]);
+            }
+            let phc = hash_password(pw).map_err(|e| vec![e])?;
+            upsert_env_file(&env_file, &key, &phc).map_err(|e| vec![e])?;
+            Ok(json!({
+                "actor": actor,
+                "env_key": key,
+                "env_file": env_file.display().to_string(),
+                "algorithm": "argon2id"
+            }))
+        }
+        other => Err(vec![ExertError::new(
             "E_CLI",
             None,
             format!("unknown auth subcommand '{other}' (expected session | passwd | token)"),
-        )),
+        )]),
     }
-}
-
-/// Formats an [`Envelope`] JSON line for CLI output.
-#[doc(hidden)]
-pub fn format_auth_envelope(res: Result<Value, ExertError>) -> (String, bool) {
-    match res {
-        Ok(val) => (
-            serde_json::to_string(&Envelope::ok(val)).unwrap_or_default(),
-            true,
-        ),
-        Err(err) => (
-            serde_json::to_string(&Envelope::err(vec![err])).unwrap_or_default(),
-            false,
-        ),
-    }
-}
-
-/// Helper to check whether `env_file` exists on disk.
-#[doc(hidden)]
-pub fn env_file_exists(p: &Path) -> bool {
-    p.is_file()
-}
-
-/// Runs the cancel-aware sequential `--stdio` JSON-RPC 2.0 loop.
-#[doc(hidden)]
-pub fn run_stdio_loop(hub: Arc<SessionHub>) -> Result<(), String> {
-    let (tx, rx) = mpsc::channel::<Value>();
-    let hub_reader = Arc::clone(&hub);
-
-    let reader = thread::spawn(move || {
-        let stdin = io::stdin();
-        for line in stdin.lock().lines().map_while(Result::ok) {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
-                continue;
-            };
-            if msg.get("method").and_then(Value::as_str) == Some("notifications/cancelled") {
-                if let Some(target_id) = msg.get("params").and_then(|p| p.get("requestId")) {
-                    hub_reader.trigger_cancel(&req_id_key(target_id));
-                }
-                continue;
-            }
-            if tx.send(msg).is_err() {
-                break;
-            }
-        }
-    });
-
-    let stdout = io::stdout();
-    for msg in rx {
-        let outcome = dispatch_rpc(&hub, "stdio", &msg);
-        let mut out = stdout.lock();
-        for n in outcome.notifications {
-            if let Ok(line) = serde_json::to_string(&n) {
-                let _ = writeln!(out, "{line}");
-            }
-        }
-        if let Some(resp) = outcome.response
-            && let Ok(line) = serde_json::to_string(&resp)
-        {
-            let _ = writeln!(out, "{line}");
-        }
-        let _ = out.flush();
-    }
-
-    let _ = reader.join();
-    Ok(())
-}
-
-/// Entry point for `exert serve`.
-pub fn run_serve(cfg: ServeConfig) -> Result<(), String> {
-    let hub = SessionHub::open_with_env(cfg.files, cfg.env_file).map_err(|errs| {
-        serde_json::to_string(&json!({ "errors": errs })).unwrap_or_else(|_| "open failed".into())
-    })?;
-
-    let use_stdio = cfg.stdio || (!cfg.http && !io::stdin().is_terminal());
-    if use_stdio {
-        return run_stdio_loop(hub);
-    }
-
-    let port = cfg.port.or_else(|| {
-        std::env::var("EXERT_PORT")
-            .ok()
-            .and_then(|v| v.parse::<u16>().ok())
-    });
-    let (listener, addr) = bind_http_listener(port)?;
-    let canon = hub.canon_snapshot();
-    println!(
-        "{}",
-        json!({
-            "data": {
-                "transport": "http",
-                "url": format!("http://{addr}"),
-                "admin": format!("http://{addr}/admin"),
-                "mcp": format!("http://{addr}/mcp"),
-                "auth_required": !canon.actors.is_empty(),
-                "actors": canon.actors.len(),
-                "env_file": hub.env_file.display().to_string(),
-                "fingerprint": canon.fingerprint
-            }
-        })
-    );
-    serve_http_loop(hub, listener);
-    Ok(())
 }
