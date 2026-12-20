@@ -10,7 +10,7 @@ extern crate alloc;
 #[cfg(feature = "lite")]
 pub const WASM_ABI_VERSION: u32 = 2;
 
-/// Built-in Draft 2020-12 JSON Schema for `.exert.jsonl` v0.6 records.
+/// Built-in Draft 2020-12 JSON Schema for `.exert.jsonl` v0.7 records.
 #[cfg(feature = "lite")]
 pub const BUILTIN_SCHEMA_V1: &str = include_str!("../schemas/exert.v1.json");
 

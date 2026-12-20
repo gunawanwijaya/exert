@@ -49,8 +49,8 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `src/serve/mod.rs` | 75.16% | 71.51% | 33.33% | 38 |
 | `src/serve/session.rs` | 89.01% | 86.53% | 89.23% | 51 |
 | `src/serve/stdio.rs` | 66.67% | 64.71% | 50.00% | 8 |
-| `src/unsafe_ffi.rs` | 69.70% | 72.73% | 50.00% | 50 |
-| **all rust files** | **87.42%** | **85.05%** | **85.39%** | **1060** |
+| `src/unsafe_ffi.rs` | 88.48% | 89.55% | 100.00% | 19 |
+| **all rust files** | **87.79%** | **85.44%** | **85.84%** | **1029** |
 <!-- /unit-cover-rust.md -->
 
 ## 2. Artifact Size Budgets (`bench-size.md`)
@@ -58,8 +58,8 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- bench-size.md -->
 | Artifact | Raw Size | Gzip (L9) | Budget |
 | :--- | ---: | ---: | ---: |
-| `exert` (release CLI) | **`1,403,392 B`** | `659,921 B` | `<= 2,000,000 B` |
-| `exert.wasm` (`wasm32` `ffi`) | **`398,122 B`** | `132,284 B` | `<= 450,000 B` |
+| `exert` (release CLI) | **`1,403,488 B`** | `659,707 B` | `<= 2,000,000 B` |
+| `exert.wasm` (`wasm32` `ffi`) | **`398,114 B`** | `132,265 B` | `<= 450,000 B` |
 | `admin.min.html` (`web/admin/` + `lmnop@0.6.1`) | **`244,769 B`** | `81,844 B` | `<= 262,144 B` |
 <!-- /bench-size.md -->
 
@@ -68,9 +68,9 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- bench-exert-core.md -->
 | Workload | Throughput | Elapsed | Detail |
 | :--- | ---: | ---: | :--- |
-| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `152 runs/s` | `329.75 ms` | `fp=5bcdb061` |
-| 2. Two-phase FSA step (2000 transitions) | `43,037 steps/s` | `46.47 ms` | `gates+effects=2` |
-| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `64 queries/s` | `3122.05 ms` | `SmallBitSet` |
+| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `150 runs/s` | `332.75 ms` | `fp=5bcdb061` |
+| 2. Two-phase FSA step (2000 transitions) | `41,856 steps/s` | `47.78 ms` | `gates+effects=2` |
+| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `64 queries/s` | `3137.67 ms` | `SmallBitSet` |
 <!-- /bench-exert-core.md -->
 
 ## 4. Core Unit, Fuzz & Concurrency Matrix (`unit-exert-core.md`)
@@ -194,9 +194,9 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `topo_order` | `fn` | `src/dag.rs` | Resolves the flattened topological execution order (dependencies first) for `targets`. |
 | `build_call` | `fn` | `src/dag.rs` | Resolves all whole-token `$id`, `...$id`, `stdin`, and `env` bindings on `node`, failing closed with `E_FACT_MISSING`. |
 | `ValidationReport` | `struct` | `src/fsa.rs` | Static validation summary returned by [`Canon::validate`]. |
-| `Session` | `struct` | `src/fsa.rs` | Pausable Sans-I/O execution session with per-step DP memoization, wave parallelism, and `stage_ms` timings. |
+| `Session` | `struct` | `src/fsa.rs` | Pausable Sans-I/O execution session with per-step DP memoization, continuous dispatch, and `stage_total_ms` / `stage_ms` timings. |
 | `WASM_ABI_VERSION` | `const` | `src/lib.rs` | Wire ABI version for `exert_call` (JSON Sans-I/O coroutine framing). |
-| `BUILTIN_SCHEMA_V1` | `const` | `src/lib.rs` | Built-in Draft 2020-12 JSON Schema for `.exert.jsonl` v0.6 records. |
+| `BUILTIN_SCHEMA_V1` | `const` | `src/lib.rs` | Built-in Draft 2020-12 JSON Schema for `.exert.jsonl` v0.7 records. |
 | `OnDisabled` | `enum` | `src/model.rs` | Policy applied when a demanded `gate` or `tool` has `"enabled": false`. |
 | `NodeStatus` | `enum` | `src/model.rs` | Four-state resolution status for an executable node ID inside a compiled canon. |
 | `TagValue` | `enum` | `src/model.rs` | Tag value encoding structural cardinality: scalar string = mutex category, array = composite set. |

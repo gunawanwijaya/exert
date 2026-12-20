@@ -237,7 +237,7 @@ enum Mode {
     },
 }
 
-/// Pausable Sans-I/O execution session with per-step DP memoization, wave parallelism, and `stage_ms` timings.
+/// Pausable Sans-I/O execution session with per-step DP memoization, continuous dispatch, and `stage_total_ms` / `stage_ms` timings.
 #[derive(Debug, Clone)]
 pub struct Session {
     canon: Canon,

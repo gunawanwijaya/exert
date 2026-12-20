@@ -1,6 +1,14 @@
-# <img src="./../assets/exert.svg" alt="exert" width="28" height="28" align="absmiddle" /> Exert v0.7.0-rc.1 Architecture & Operations Manual
+# <img src="./../assets/exert.svg" alt="exert" width="28" height="28" align="absmiddle" /> Exert v0.7.0 Architecture & Operations Manual
 
 Exert is a deterministic DAG rule engine, two-phase Finite State Automaton (FSA) orchestrator, zero-dependency OpenTelemetry OTLP/HTTP JSON tee, and bounded MCP 2025-11-25 gateway packaged in a single `#![no_std]`-capable Rust crate.
+
+## Design Philosophy
+
+Exert treats workflow orchestration as a **deterministic kernel problem**, not a scripting platform:
+
+* **Orchestrator owns graph/policy/audit; host owns side effects:** The Sans-I/O core never shells out, opens sockets, or fabricates mock tool outputs.
+* **Fail-closed by default:** Unknown JSON fields (`E_UNKNOWN_FIELD` + `hint`), duplicate IDs (`E_DUP_ID`), missing facts (`E_FACT_MISSING`), and tag-axis conflicts (`E_TAG_TYPE_CONFLICT`) reject before execution.
+* **Bounded everything:** Explicit caps on worker threads (`32`), HTTP headers/bodies, SSE streams, and OTel/run rings keep memory predictable.
 
 ## 1. Crate Topology & Feature Matrix
 
@@ -48,11 +56,23 @@ Every line in `.exert.jsonl` (or every `*.jsonl` file in a folder passed via `-f
   * Non-empty unique string array (`"stack": ["rust", "web"]`) declares a composite (`set`) axis.
   * Mixing scalar and array on the same key across a canon fails closed with `E_TAG_TYPE_CONFLICT`.
 
-### Whole-Token Bindings, Ordering `needs`, and Kahn Waves
+### Whole-Token Bindings, Ordering `needs`, and Continuous Dispatch
 
 * Every `$id`, `$id.path`, `...$id` (array spread), `stdin`, and `env` binding is whole-token (no shell interpolation) and fails closed with `E_FACT_MISSING` before spawning.
-* `needs` declares ordering-only prerequisites without data passing. Independent nodes at the same topological depth execute concurrently via `Session::next_ready_batch()` in a work-conserving `thread::scope` pool (`jobs`: `0` = CPU cores capped at `32`, `1..=32` explicit, `> 32` hard error `E_JOBS` across CLI/HTTP/MCP). Optional `meta.tag_limits` and CLI `--limit <key>=<val>:<N>` cap concurrent execution per declared tag slug. `fsa::Session` reports cumulative `stage_total_ms`; `runner.rs` stamps true wall-clock `elapsed_ms` at the host boundary. If any upstream `$id` or `needs` dependency fails, downstream waves are skipped cleanly.
+* `needs` declares ordering-only prerequisites without data passing. Ready nodes dispatch continuously as soon as prerequisites complete via a work-conserving `thread::scope` pool (`jobs`: `0` = CPU cores capped at `32`, `1..=32` explicit, `> 32` hard error `E_JOBS` across CLI/HTTP/MCP), emitting live `RunEvent` updates to CLI `--progress`, MCP `notifications/progress`, and `/admin/sse` (`event: run`). Optional `meta.tag_limits` and CLI `--limit <key>=<val>:<N>` cap concurrent execution per declared tag slug. `fsa::Session` reports cumulative `stage_total_ms`; `runner.rs` stamps true wall-clock `elapsed_ms` at the host boundary. If any upstream `$id` or `needs` dependency fails, downstream dependents are skipped cleanly.
 * `exert -F <expr>` filters check targets using `key=v1,v2`, `key!=v1`, `@kind=gate|tool`, `@id=glob*`, or `@enabled=true|false` (AND across repeated `-F`, OR across comma values).
+
+### Quirks & Sharp Edges
+
+* **No internal blank lines:** `.exert.jsonl` rejects blank lines inside a canon (only one trailing EOF newline is allowed).
+* **Whole-token bindings only:** `$id`, `...$id`, `stdin`, and `env` do not perform shell or substring interpolation. * **Global tag-axis lock:** Declaring `"speed"` as a scalar in one file and an array in another fails closed across the merged canon. * **`DisabledPass` does not mock outputs:** Waived nodes skip execution and appear in `waived`; downstream `$id` consumers still require real data.
+* **`stage_total_ms` vs. `elapsed_ms`:** Parallel/continuous runs accumulate per-stage durations in `stage_total_ms`; wall-clock latency is `elapsed_ms`.
+
+### Hard Limitations & Non-Goals
+
+* **Not a durable cluster:** No built-in multi-host consensus, distributed queues, or automatic crash-recovery sagas (use Temporal/Restate).
+* **Subprocess cost on CLI:** `cmd` nodes spawn OS processes; high-frequency micro-checks belong in embedded `lite` Rust.
+* **Structural `conv` IR:** BPMN/DMN/CMMN/ASL/GHA conversions preserve graph structure, not vendor-specific runtime semantics.
 
 ## 3. OpenTelemetry (`exert::otel`)
 
@@ -65,5 +85,5 @@ Every line in `.exert.jsonl` (or every `*.jsonl` file in a folder passed via `-f
 * **Transports:** `exert serve --stdio` (newline JSON-RPC) and `exert serve --http [-p <port>]` (loopback `127.0.0.1:7437` default).
 * **Bounded HTTP hardening:** Enforces `16 KiB` header cap (`431`), `8 MiB` body cap (`413`), `64` max concurrent connections (`503`), `16` max concurrent SSE streams (`503`), loopback-only `Origin` validation (`403`), per-process `X-Exert-Csrf` header on mutations, and `Cache-Control: no-store` / `X-Frame-Options: DENY` / `X-Content-Type-Options: nosniff`.
 * **Auth & RBAC:** Provision credentials into gitignored `0600` `.exert.env` via `exert auth <session|passwd|token>`. Concrete `probe:<state>`, `step:<state>:<event>`, `mcp:call:<tool>`, and `admin:*` permissions compile into `SmallBitSet` bitmasks checked in O(1); `exert -n` fails closed on unknown concrete ACL targets (`E_ACL_UNKNOWN_TARGET`).
-* **Admin API (`schemas/openapi.admin.json`):** Strict `#[serde(deny_unknown_fields)]` request bodies, `ExertError.hint` with boxed `detail`, unified `jobs: 0..=32` on `/admin/check` and MCP `exert_check`, and single-truth OpenAPI 3.1.0 spec covering `/admin/me`, `/admin/login`, `/admin/logout`, `/admin/canon`, `/admin/save` (multi-file CAS with fingerprint `409`), `/admin/check`, `/admin/probe`, `/admin/step`, `/admin/fs` (root-sandboxed directory listing), `/admin/otel/buffer`, and `/admin/sse`.
-* **Admin Workbench (`web/admin/`):** Built on `lmnop@0.6.0` (`lmnop/lmn`, `lmnop/op`, `lmnop/op/stream`, `lmnop/layar`, `lmnop/davis/{da/ring,da/topology,vis/spark,vis/line,vis/area,vis/graph,vis/gov}`) and packed by `make ui` into self-contained `target/.cache/exert/bundle/admin.min.html` (see [`docs/web-admin.md`](./web-admin.md)).
+* **Admin API (`schemas/openapi.admin.json`):** Strict `#[serde(deny_unknown_fields)]` request bodies, `ExertError.hint` with boxed `detail`, unified `jobs: 0..=32` on `/admin/check` and MCP `exert_check`, and single-truth OpenAPI 3.1.0 spec covering `/admin/me`, `/admin/login`, `/admin/logout`, `/admin/canon` (including `tag_limits`), `/admin/save` (multi-file CAS with fingerprint `409`), `/admin/check`, `/admin/probe`, `/admin/step`, `/admin/fs` (root-sandboxed directory listing), `/admin/otel/buffer`, and `/admin/sse` (`otel`, `run`, and `canon` frames).
+* **Admin Workbench (`web/admin/`):** Built on `lmnop@0.6.1` (`lmnop/lmn`, `lmnop/op`, `lmnop/op/stream`, `lmnop/layar`, `lmnop/davis/{da/ring,da/topology,vis/spark,vis/line,vis/area,vis/graph,vis/gov}`) and packed by `make ui` into self-contained `target/.cache/exert/bundle/admin.min.html` (see [`docs/web-admin.md`](./web-admin.md)).

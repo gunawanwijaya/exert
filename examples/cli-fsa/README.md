@@ -23,7 +23,7 @@ Demonstrates driving a two-phase Finite State Automaton (`draft` -> `review`) an
 
 ## Pros & Cons
 
-* **Pros:** Zero application code; every gate/tool is any existing CLI tool returning JSON; composes cleanly with `jq`, Makefiles, and CI runners; supports `-F` tag filtering and `-j <N>` parallel Kahn waves.
+* **Pros:** Zero application code; every gate/tool is any existing CLI tool returning JSON; composes cleanly with `jq`, Makefiles, and CI runners; supports `-F` tag filtering, continuous `-j <N>` dispatch, `--limit` tag caps, and `--progress`.
 * **Cons:** Each `cmd` node spawns an OS subprocess (millisecond overhead vs. microsecond in-process calls); stdout/stderr formatting relies on child processes speaking JSON or exit codes.
 
 ## Limitations

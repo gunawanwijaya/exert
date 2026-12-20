@@ -1,4 +1,4 @@
-//! Unified modular dev/CI automation tool for exert v0.7.0-rc.1.
+//! Unified modular dev/CI automation tool for exert v0.7.0.
 
 mod actions;
 mod checks;

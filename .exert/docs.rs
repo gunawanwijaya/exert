@@ -202,7 +202,7 @@ pub(crate) fn generate_doc_features(frag_dir: &str) -> Result<(), String> {
                         "Quarantined C ABI & `wasm32` `exert_call` coroutine exports (`src/unsafe_ffi.rs`)"
                     }
                     "cmd" => {
-                        "Native subprocess runner with `-j` parallel Kahn wave execution (`src/runner.rs`)"
+                        "Continuous work-conserving subprocess runner with `-j`, `--limit` & live observer (`src/runner.rs`)"
                     }
                     "cli" => "`exert` CLI binary (`src/main.rs`)",
                     "mcp" => {

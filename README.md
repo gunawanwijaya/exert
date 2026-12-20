@@ -1,36 +1,88 @@
-# <img src="./assets/exert.svg" alt="exert" width="28" height="28" align="absmiddle" /> exert
+# <img src="./assets/exert.svg" alt="exert" width="28" height="28" align="absmiddle" /> exert `v0.7.0`
 
 <!-- doc-badges.md -->
 [![CI](https://github.com/gunawanwijaya/exert/actions/workflows/ci.yml/badge.svg)](https://github.com/gunawanwijaya/exert/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v0.7.0--rc.1-orange)](https://github.com/gunawanwijaya/exert/releases)
-[![Coverage](https://img.shields.io/badge/exert%20cov-87.42%25-brightgreen)](./QUALITY.md)
+[![Release](https://img.shields.io/badge/release-v0.7.0-orange)](https://github.com/gunawanwijaya/exert/releases)
+[![Coverage](https://img.shields.io/badge/exert%20cov-87.79%25-brightgreen)](./QUALITY.md)
 [![no_std](https://img.shields.io/badge/lite%20%2B%20otel--core-no__std%20%2B%20wasm32-blue)](./docs/exert.md)
 [![Unsafe](https://img.shields.io/badge/unsafe-quarantined-success)](./.exert.jsonl)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 <!-- /doc-badges.md -->
 
-Deterministic DAG rule engine, two-phase FSA orchestrator, zero-dependency OTLP telemetry tee, and MCP 2025-11-25 gateway in a single `#![no_std]`-capable Rust crate.
+Deterministic DAG rule engine, two-phase FSA orchestrator, zero-dependency OTLP telemetry tee, and bounded MCP 2025-11-25 gateway in a single `#![no_std]`-capable Rust crate.
 
-- **Zero built-in regex or file-scanner DSL:** Every `tool` and `gate` delegates to an external `cmd` subprocess or host `op` returning `{ "data": ... }` XOR `{ "errors": [...] }`.
-- **Closed VM Flags + Open `SmallBitSet` Tags:** Explicit `enabled`, `on_disabled` (`"reject" | "pass"`), and `state` circuit-breakers stay closed-world in `NodeFlags(u8)`, while lowercase row `tags` (`mutex` scalar or `set` array) and RBAC permissions compile to inline `SmallBitSet` bitmasks for O(1) filtering (`-F`).
-- **Work-Conserving Parallel Waves & Tag Limits:** Pass `-f rules/` to load multiple `.jsonl` files (each running in its own `meta.root`) with hard `file:line` `E_DUP_ID` guards, explicit `needs` ordering, unified `-j <N>` (`0` = CPU cores, `1..=32`), and `meta.tag_limits` / `--limit <k=v:N>` concurrency caps.
-- **Portable `#![no_std]` Features:** `otel-core` compiles with **0 dependencies** on `thumbv6m-none-eabi` and `wasm32-unknown-unknown`; `lite` (`serde` + `serde_json`), `rbac`, `query`, and `conv` run cleanly in browsers and Cloudflare Workers.
+This root README is the **at-a-glance checkpoint for `v0.7.0`**. Philosophy, sharp quirks, hard limitations, and full operational contracts live in [`docs/exert.md`](./docs/exert.md), [`docs/web-admin.md`](./docs/web-admin.md), and [`QUALITY.md`](./QUALITY.md).
+
+---
+
+## Manuals & Contracts
+
+| Document | Scope | Key Guardrails |
+| :--- | :--- | :--- |
+| **[`docs/exert.md`](./docs/exert.md)** | Crate topology, `.exert.jsonl` v0.7 semantics, philosophy, quirks & non-goals | `no_std` feature DAG, whole-token bindings, `jobs <= 32`, `tag_limits` |
+| **[`docs/web-admin.md`](./docs/web-admin.md)** | Single-file `lmnop@0.6.1` Admin Workbench (`admin.min.html`) | Loopback-only, CSRF + CAS `409`, `event: run` SSE, `<= 262,144 B` |
+| **[`QUALITY.md`](./QUALITY.md)** | Auto-synced coverage, artifact budgets, benchmarks & test matrix | 8 `X01`–`X08` gates, `>= 85%` cov, `0` browser errors in CDP |
+| **[`schemas/openapi.admin.json`](./schemas/openapi.admin.json)** | Single-truth OpenAPI 3.1.0 contract for `/admin/*` | Strict `deny_unknown_fields`, `ExertError.hint` |
+
+---
+
+## Philosophy & Architecture
+
+Exert separates **policy, ordering, and audit** from **side effects**:
+
+- **No embedded DSLs or shell magic:** `exert` does not ship regex scanners, expression interpreters, or shell string interpolation. Every `gate` or `tool` delegates to a `cmd` subprocess or host `op` returning `{ "data": ... }` XOR `{ "errors": [...] }`.
+- **Closed VM flags, open taxonomy:** `NodeFlags(u8)` keeps execution branches closed-world (`enabled`, `on_disabled`, `override`); lowercase row `tags` (`mutex` scalar or `set` array) and RBAC rules compile to `SmallBitSet` bitmasks.
+- **Continuous DAG dispatch over wave barriers:** Ready nodes start as soon as prerequisites finish inside a work-conserving `thread::scope` pool (`-j`, `meta.tag_limits` / `--limit`, `--progress`), reporting cumulative `stage_total_ms` alongside host wall-clock `elapsed_ms`.
+
+```text
+  CLI / MCP (--stdio, --http) / Admin Workbench (lmnop@0.6.1)
+         |                    |                   |
+         v                    v                   v
+  runner.rs (cmd/obs)   serve/* (auth/ACL/SSE)  openapi.admin.json
+         +--------------------+-------------------+
+                              |
+                              v
+                  fsa::Session + dag + canon
+                  (lite, rbac, query, conv — #![no_std])
+                              |
+                              v
+                  otel-core (0 deps, OTelRing + OTLP JSON)
+```
+
+---
+
+## Use Cases & Best-Fit Surfaces
+
+| Use Case | Best Surface & Features | Why It Fits | Weakest Fit / Caveat |
+| :--- | :--- | :--- | :--- |
+| Repo gates, local CI & git hooks | Native CLI (`cli`, `cmd`) | Continuous `-j`, `--limit` tag pools, `--progress`, deterministic JSON | Subprocess spawn overhead on hundreds of tiny micro-checks |
+| In-process policy & FSA transitions | Embedded Rust (`lite`, `rbac`) | Zero subprocess cost, ~36k steps/s, `fault_to` compensation | No built-in multi-day durable timer/saga store across restarts |
+| Browser, edge workers & polyglot hosts | `exert.wasm` (`ffi`) | Linear-memory coroutine (`OP_LOAD`/`OP_STEP`/`OP_RESUME`), no Rust host | High-frequency hot loops where JSON marshaling dominates |
+| AI agent gateway & human approvals | `exert serve` (`mcp` + `admin.min.html`) | RBAC bitsets, Argon2id/bearer auth, staged disabled rows, `event: run` | Intentionally loopback-only; not a multi-tenant public SaaS |
+| Embedded / edge OTLP telemetry | `otel-core` (`#![no_std]`, 0 deps) | Bounded `OtelRing` + OTLP/HTTP JSON on `thumbv6m` / `wasm32` | Not a full OTel SDK with gRPC/protobuf transport |
+| Legacy workflow inspection | `exert conv` (`conv`) | Static round-trip across BPMN, DMN, CMMN, ASL, GitHub Actions | Structural IR, not drop-in vendor runtime parity |
+
+### Trade-Offs, Quirks & When Not to Use Exert
+
+- **Pros:** Tiny `no_std` core, fail-closed validation (`E_DUP_ID`, `E_FACT_MISSING`, `E_UNKNOWN_FIELD` + `hint`), real OTel interval overlap, self-contained `245 KB` workbench.
+- **Cons / Quirks:** Strict `.jsonl` formatting (no internal blank lines; global scalar-vs-array tag axis lock), `DisabledPass` waives execution without fabricating `$id` payloads, `jobs` caps at `32`, and `src/serve/` is single-operator loopback rather than distributed orchestration.
+- **Skip Exert if:** You need distributed durable workflows with automatic retries across node failures (use Temporal/Restate) or full general-purpose scripting inside rules (use OPA/Rego or code).
 
 ## CLI Usage
 
 ```sh
-exert                                   # Run all active gates in ./.exert.jsonl -> JSON
-exert -n                                # Static schema, tag, ACL, DAG cycle & FSA validation
-exert -F speed=fast -F stack=rust -j 4  # Filter gates by tag bitset & run parallel Kahn waves
-exert -j 0 --limit speed=slow:1         # Auto-size workers (<=32) while capping heavy tag concurrency
-exert -f rules/ -d batch.jsonl          # Run folder of *.jsonl across NDJSON fact rows
-exert -f loan.jsonl -s review           # Probe passable FSA transitions from state 'review'
+exert                                         # Run all active gates in ./.exert.jsonl -> JSON
+exert -n                                      # Static schema, tag, ACL, DAG cycle & FSA validation
+exert -F speed=fast -F stack=rust -j 4        # Filter gates by tag bitset & run continuous dispatch
+exert -j 0 --limit speed=slow:1 --progress    # Auto-size workers (<=32), cap tag pools & stream progress
+exert -f rules/ -d batch.jsonl                # Run folder of *.jsonl across NDJSON fact rows
+exert -f loan.jsonl -s review                 # Probe passable FSA transitions from state 'review'
 exert -f loan.jsonl -s review -e submit -d loan.json --dry-run
 exert -f loan.jsonl -s review -e submit -d loan.json
 exert conv -f workflow.bpmn.xml --to exert --sort -o workflow.jsonl
 exert auth session --env EXERT_SESS && exert auth token bot --env EXERT_BOT_SHA
-exert serve --http -p 7437              # Bounded loopback /mcp + /admin workbench (default 7437)
-exert serve --stdio                     # Strict JSON-RPC 2.0 stdio MCP server
+exert serve --http -p 7437                    # Bounded loopback /mcp + /admin workbench (default 7437)
+exert serve --stdio                           # Strict JSON-RPC 2.0 stdio MCP server
 ```
 
 - **Admin Workbench (`lmnop@0.6.1`):** Build `target/.cache/exert/bundle/admin.min.html` via `make ui` (or download from GitHub Releases) or override with `EXERT_UI_FILE=/path/to/admin.min.html`.
@@ -49,7 +101,7 @@ exert serve --stdio                     # Strict JSON-RPC 2.0 stdio MCP server
 | `std` | `["lite", "serde/std", "serde_json/std"]` | Standard library support |
 | `otel` | `["std", "otel-core"]` | Thread-safe `OtelHub` tee, bounded local NDJSON persistence & OTLP/HTTP exporter |
 | `ffi` | `["std"]` | Quarantined C ABI & `wasm32` `exert_call` coroutine exports (`src/unsafe_ffi.rs`) |
-| `cmd` | `["std"]` | Native subprocess runner with `-j` parallel Kahn wave execution (`src/runner.rs`) |
+| `cmd` | `["std"]` | Continuous work-conserving subprocess runner with `-j`, `--limit` & live observer (`src/runner.rs`) |
 | `cli` | `["std", "cmd"]` | `exert` CLI binary (`src/main.rs`) |
 | `mcp` | `["std", "cmd", "rbac", "query", "otel", "dep:argon2", "dep:hmac", "dep:sha2"]` | Bounded MCP 2025-11-25 server (`--stdio`/`--http`), auth/ACL & Admin Workbench (`src/serve/`) |
 | `conv` | `["lite", "dep:roxmltree"]` | Workflow transducers for BPMN, DMN, CMMN, ASL, and GitHub Actions (`src/conv/`) |
@@ -65,7 +117,7 @@ exert serve --stdio                     # Strict JSON-RPC 2.0 stdio MCP server
 - **OTLP Wire-Parity Harness:** [`tests/otel-parity/`](./tests/otel-parity/src/lib.rs)
 - **Audit, Coverage & Symbol Contract:** [`QUALITY.md`](./QUALITY.md)
 
-## Release Artifacts
+## Release Checkpoint & Artifacts
 
 Prebuilt binaries and bundles are staged as draft GitHub Releases (`*-*` pre-releases are flagged `--prerelease` and skipped for `crates.io` publish):
 
@@ -83,8 +135,8 @@ Prebuilt binaries and bundles are staged as draft GitHub Releases (`*-*` pre-rel
 <!-- bench-size.md -->
 | Artifact | Raw Size | Gzip (L9) | Budget |
 | :--- | ---: | ---: | ---: |
-| `exert` (release CLI) | **`1,403,392 B`** | `659,921 B` | `<= 2,000,000 B` |
-| `exert.wasm` (`wasm32` `ffi`) | **`398,122 B`** | `132,284 B` | `<= 450,000 B` |
+| `exert` (release CLI) | **`1,403,488 B`** | `659,707 B` | `<= 2,000,000 B` |
+| `exert.wasm` (`wasm32` `ffi`) | **`398,114 B`** | `132,265 B` | `<= 450,000 B` |
 | `admin.min.html` (`web/admin/` + `lmnop@0.6.1`) | **`244,769 B`** | `81,844 B` | `<= 262,144 B` |
 <!-- /bench-size.md -->
 
@@ -93,12 +145,12 @@ Prebuilt binaries and bundles are staged as draft GitHub Releases (`*-*` pre-rel
 <!-- bench-exert-core.md -->
 | Workload | Throughput | Elapsed | Detail |
 | :--- | ---: | ---: | :--- |
-| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `152 runs/s` | `329.75 ms` | `fp=5bcdb061` |
-| 2. Two-phase FSA step (2000 transitions) | `43,037 steps/s` | `46.47 ms` | `gates+effects=2` |
-| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `64 queries/s` | `3122.05 ms` | `SmallBitSet` |
+| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `150 runs/s` | `332.75 ms` | `fp=5bcdb061` |
+| 2. Two-phase FSA step (2000 transitions) | `41,856 steps/s` | `47.78 ms` | `gates+effects=2` |
+| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `64 queries/s` | `3137.67 ms` | `SmallBitSet` |
 <!-- /bench-exert-core.md -->
 
-Full quality gates, coverage table, and test audit matrix live in [`QUALITY.md`](./QUALITY.md).
+Enforced gates: **`X01`** deps/unsafe quarantine, **`X02`** sans-I/O purity, **`X03`** artifact budgets, **`X04`** unit/fuzz/CDP/coverage, **`X05`** fmt/clippy/lint/tsc, **`X06`** SHA-pinned Actions, **`X07`** clean root, **`X08`** living-doc parity. Full ledger in [`QUALITY.md`](./QUALITY.md).
 
 ## License
 

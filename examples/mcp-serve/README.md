@@ -1,6 +1,6 @@
 # `mcp-serve` — Bounded Loopback MCP 2025-11-25 Gateway & Admin Workbench
 
-Demonstrates launching `exert serve --http` as a local MCP 2025-11-25 server (`POST/GET/DELETE /mcp`) with RBAC, Admin API (`/admin/*`), live `/admin/sse` OTel stream, and the single-file `lmnop@0.6.0` Admin Workbench (`admin.min.html`).
+Demonstrates launching `exert serve --http` as a local MCP 2025-11-25 server (`POST/GET/DELETE /mcp`) with RBAC, Admin API (`/admin/*`), live `/admin/sse` (`otel` + `run` + `canon`) stream, and the single-file `lmnop@0.6.1` Admin Workbench (`admin.min.html`).
 
 ## Requirements
 
@@ -15,7 +15,7 @@ Demonstrates launching `exert serve --http` as a local MCP 2025-11-25 server (`P
 
 # Option B: Pack admin.min.html and serve the repo's own .exert.jsonl directly
 make serve
-# Open [http://127.0.0.1:7437/admin](http://127.0.0.1:7437/admin) in your browser
+# Open http://127.0.0.1:7437/admin in your browser
 ```
 
 To enable authentication and RBAC before serving, provision secrets into gitignored `0600` `.exert.env`:
@@ -29,7 +29,7 @@ exert auth token ci_bot --env EXERT_BOT_SHA
 To tee spans, logs, and metrics to a local OTLP collector (e.g. Grafana LGTM / Jaeger / OTel Collector):
 
 ```sh
-OTEL_EXPORTER_OTLP_ENDPOINT=[http://127.0.0.1:4318](http://127.0.0.1:4318) make serve
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 make serve
 ```
 
 ## Pros & Cons

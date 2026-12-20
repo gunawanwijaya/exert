@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Exert Admin Workbench API",
-    "version": "0.6.0",
+    "version": "0.7.0",
     "description": "Single-truth OpenAPI 3.1.0 specification for Exert loopback Admin Workbench endpoints."
   },
   "servers": [
@@ -118,7 +118,7 @@
     "/admin/check": {
       "post": {
         "operationId": "runCheck",
-        "summary": "Run canon gates/tools with optional -F tag filters and parallel Kahn waves.",
+        "summary": "Run canon gates/tools with optional -F tag filters and continuous parallel dispatch.",
         "security": [{ "cookieAuth": [], "csrfHeader": [] }],
         "requestBody": {
           "required": false,

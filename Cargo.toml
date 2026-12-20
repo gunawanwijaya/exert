@@ -1,6 +1,6 @@
 [package]
 name = "exert"
-version = "0.7.0-rc.1"
+version = "0.7.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/gunawanwijaya/exert"
