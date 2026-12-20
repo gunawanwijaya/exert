@@ -1,4 +1,4 @@
-# <img src="./../assets/exert.svg" alt="exert" width="28" height="28" align="absmiddle" /> Exert v0.6.0 Architecture & Operations Manual
+# <img src="./../assets/exert.svg" alt="exert" width="28" height="28" align="absmiddle" /> Exert v0.7.0-rc.1 Architecture & Operations Manual
 
 Exert is a deterministic DAG rule engine, two-phase Finite State Automaton (FSA) orchestrator, zero-dependency OpenTelemetry OTLP/HTTP JSON tee, and bounded MCP 2025-11-25 gateway packaged in a single `#![no_std]`-capable Rust crate.
 
@@ -16,19 +16,19 @@ All dependencies in `Cargo.toml` are `optional = true` so callers can pull only 
 | `std` | No | `lite` | Standard library support |
 | `otel` | No | `std`, `otel-core` | Thread-safe `OtelHub`, bounded NDJSON local persistence (`EXERT_OTEL_FILE`), background `OtlpHttpExporter` |
 | `ffi` | No | `std` | Quarantined C ABI & `wasm32-unknown-unknown` `exert_call` coroutine (`src/unsafe_ffi.rs`) |
-| `cmd` | No | `std` | Subprocess runner with `-j` parallel Kahn waves, ANSI stripping, timeouts, and cancellation |
+| `cmd` | No | `std` | Work-conserving subprocess runner with unified `jobs` (`0` = auto, `1..=32`), `meta.tag_limits`/`--limit`, wall `elapsed_ms`, ANSI stripping, timeouts, and cancellation |
 | `cli` | No | `std`, `cmd` | Native `exert` CLI binary (`src/main.rs`) |
 | `mcp` | No | `std`, `cmd`, `rbac`, `query`, `otel`, `argon2`, `hmac`, `sha2` | Bounded loopback HTTP/stdio MCP 2025-11-25 server, Argon2id/HMAC auth, and Admin Workbench |
 
 Cross-target portability verified on `thumbv6m-none-eabi` (`otel-core`) and `wasm32-unknown-unknown` (`otel-core`, `lite,rbac,query,conv`, `ffi`).
 
-## 2. `.exert.jsonl` v0.6.0 Schema & Execution Semantics
+## 2. `.exert.jsonl` v0.7 Schema & Execution Semantics
 
 Every line in `.exert.jsonl` (or every `*.jsonl` file in a folder passed via `-f dir/`) is a single self-contained JSON object validated against `schemas/exert.v1.json`. Blank internal lines are forbidden; only one trailing EOF newline is permitted.
 
 ### Record Kinds
 
-* `meta`: File-level header (`$schema`, relative `root`, `initial` FSA state, `session_env` key for 64-hex HMAC secret).
+* `meta`: File-level header (`$schema`, relative `root`, `initial` FSA state, `session_env` key for 64-hex HMAC secret, optional `tag_limits` map of `"key=val": 1..=32`). All record kinds and `Handler` variants enforce `#[serde(deny_unknown_fields)]` (`E_UNKNOWN_FIELD` + `ExertError.hint`).
 * `state`: Explicit FSA state circuit-breaker. Setting `"enabled": false` blocks transitions entering or leaving that state (`E_STATE_DISABLED`) at runtime while remaining statically valid.
 * `fact`: Named runtime input binding slot with optional `default`.
 * `tool`: Data producer or Phase-2 transition effect (`cmd` XOR `op`, optional `args`, `stdin`, `env`, `needs`, `timeout_ms`, `on_disabled`).
@@ -51,13 +51,13 @@ Every line in `.exert.jsonl` (or every `*.jsonl` file in a folder passed via `-f
 ### Whole-Token Bindings, Ordering `needs`, and Kahn Waves
 
 * Every `$id`, `$id.path`, `...$id` (array spread), `stdin`, and `env` binding is whole-token (no shell interpolation) and fails closed with `E_FACT_MISSING` before spawning.
-* `needs` declares ordering-only prerequisites without data passing. Independent nodes at the same topological depth execute concurrently via `Session::next_ready_batch()` and `exert -j <N>` (`-j 0` = CPU cores). If any upstream `$id` or `needs` dependency fails, downstream waves are skipped cleanly.
+* `needs` declares ordering-only prerequisites without data passing. Independent nodes at the same topological depth execute concurrently via `Session::next_ready_batch()` in a work-conserving `thread::scope` pool (`jobs`: `0` = CPU cores capped at `32`, `1..=32` explicit, `> 32` hard error `E_JOBS` across CLI/HTTP/MCP). Optional `meta.tag_limits` and CLI `--limit <key>=<val>:<N>` cap concurrent execution per declared tag slug. `fsa::Session` reports cumulative `stage_total_ms`; `runner.rs` stamps true wall-clock `elapsed_ms` at the host boundary. If any upstream `$id` or `needs` dependency fails, downstream waves are skipped cleanly.
 * `exert -F <expr>` filters check targets using `key=v1,v2`, `key!=v1`, `@kind=gate|tool`, `@id=glob*`, or `@enabled=true|false` (AND across repeated `-F`, OR across comma values).
 
 ## 3. OpenTelemetry (`exert::otel`)
 
 * **Sans-I/O core (`otel-core`):** `OtelRing` stores bounded spans, logs, and metrics with caller-supplied Unix nanosecond timestamps and encodes spec-compliant OTLP/HTTP JSON batches (`/v1/traces`, `/v1/logs`, `/v1/metrics`) plus host snapshots (`encode_host_bundle_json`).
-* **Native tee (`otel`):** `OtelHub::from_env()` tees every `exec.node.*` and `mcp.tool.*` signal into the in-memory ring, optional bounded local NDJSON file (`EXERT_OTEL_FILE`, compacted automatically above 1 MiB), and optional background OTLP/HTTP exporter (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`).
+* **Native tee (`otel`):** `OtelHub::from_env()` tees every `exec.node.*` (real per-thread `(start_ns, end_ns)` overlapping intervals) and `mcp.tool.*` signal into the in-memory ring, optional bounded local NDJSON file (`EXERT_OTEL_FILE`, compacted automatically above 1 MiB), and optional background OTLP/HTTP exporter (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`).
 * **Wire parity:** Verified 1:1 against official `opentelemetry-proto v0.31` structs in the isolated `tests/otel-parity/` package (kept outside root `Cargo.lock`).
 
 ## 4. MCP 2025-11-25 Gateway, Auth & Admin Workbench
@@ -65,5 +65,5 @@ Every line in `.exert.jsonl` (or every `*.jsonl` file in a folder passed via `-f
 * **Transports:** `exert serve --stdio` (newline JSON-RPC) and `exert serve --http [-p <port>]` (loopback `127.0.0.1:7437` default).
 * **Bounded HTTP hardening:** Enforces `16 KiB` header cap (`431`), `8 MiB` body cap (`413`), `64` max concurrent connections (`503`), `16` max concurrent SSE streams (`503`), loopback-only `Origin` validation (`403`), per-process `X-Exert-Csrf` header on mutations, and `Cache-Control: no-store` / `X-Frame-Options: DENY` / `X-Content-Type-Options: nosniff`.
 * **Auth & RBAC:** Provision credentials into gitignored `0600` `.exert.env` via `exert auth <session|passwd|token>`. Concrete `probe:<state>`, `step:<state>:<event>`, `mcp:call:<tool>`, and `admin:*` permissions compile into `SmallBitSet` bitmasks checked in O(1); `exert -n` fails closed on unknown concrete ACL targets (`E_ACL_UNKNOWN_TARGET`).
-* **Admin API (`schemas/openapi.admin.json`):** Single-truth OpenAPI 3.1.0 spec covering `/admin/me`, `/admin/login`, `/admin/logout`, `/admin/canon`, `/admin/save` (multi-file CAS with fingerprint `409`), `/admin/check`, `/admin/probe`, `/admin/step`, `/admin/fs` (root-sandboxed directory listing), `/admin/otel/buffer`, and `/admin/sse`.
+* **Admin API (`schemas/openapi.admin.json`):** Strict `#[serde(deny_unknown_fields)]` request bodies, `ExertError.hint` with boxed `detail`, unified `jobs: 0..=32` on `/admin/check` and MCP `exert_check`, and single-truth OpenAPI 3.1.0 spec covering `/admin/me`, `/admin/login`, `/admin/logout`, `/admin/canon`, `/admin/save` (multi-file CAS with fingerprint `409`), `/admin/check`, `/admin/probe`, `/admin/step`, `/admin/fs` (root-sandboxed directory listing), `/admin/otel/buffer`, and `/admin/sse`.
 * **Admin Workbench (`web/admin/`):** Built on `lmnop@0.6.0` (`lmnop/lmn`, `lmnop/op`, `lmnop/op/stream`, `lmnop/layar`, `lmnop/davis/{da/ring,da/topology,vis/spark,vis/line,vis/area,vis/graph,vis/gov}`) and packed by `make ui` into self-contained `target/.cache/exert/bundle/admin.min.html` (see [`docs/web-admin.md`](./web-admin.md)).

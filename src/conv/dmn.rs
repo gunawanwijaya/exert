@@ -28,6 +28,7 @@ pub fn from_dmn(input: &str) -> Result<Vec<Record>, ExertError> {
         root: None,
         initial: Some(dec_id.clone()),
         session_env: None,
+        tag_limits: Default::default(),
     });
 
     let mut inputs = Vec::new();

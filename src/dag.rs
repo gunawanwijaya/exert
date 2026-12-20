@@ -550,7 +550,13 @@ pub fn build_call(
                 node.id,
                 list.join(", ")
             )],
-            detail: Some(serde_json::json!({ "missing": list })),
+            detail: Some(alloc::boxed::Box::new(
+                serde_json::json!({ "missing": list }),
+            )),
+            hint: Some(alloc::format!(
+                "supply missing binding(s) via -d or fact default: {}",
+                list.join(", ")
+            )),
         });
     }
 

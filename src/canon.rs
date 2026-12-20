@@ -350,6 +350,8 @@ pub struct Canon {
     pub initial: Option<String>,
     /// Optional env var key holding the 32-byte hex HMAC session secret from `meta`.
     pub session_env: Option<String>,
+    /// Optional per-tag concurrency caps declared across `meta.tag_limits` (`"key=val" -> 1..=32`).
+    pub tag_limits: BTreeMap<String, usize>,
     /// Deterministic 64-bit FNV-1a hex fingerprint across all loaded sources.
     pub fingerprint: String,
     /// Optional explicit `state` circuit-breakers by ID.
@@ -421,6 +423,47 @@ fn join_rel_root(base: &str, rel: &str) -> String {
     } else {
         parts.join("/")
     }
+}
+
+fn validate_tag_limit_entry(
+    raw_key: &str,
+    cap: usize,
+    id: Option<String>,
+) -> Result<(), ExertError> {
+    let Some((axis, val)) = raw_key.split_once('=') else {
+        return Err(ExertError::new(
+            "E_TAG_LIMIT",
+            id,
+            format!("invalid tag limit key '{raw_key}': expected 'key=value'"),
+        )
+        .with_hint(
+            "use lowercase '<key>=<value>' matching ^[a-z][a-z0-9_-]*$, e.g. 'speed=slow'",
+        ));
+    };
+    if val.contains('=')
+        || !crate::bitset::is_valid_tag_slug(axis)
+        || !crate::bitset::is_valid_tag_slug(val)
+    {
+        return Err(ExertError::new(
+            "E_TAG_LIMIT",
+            id,
+            format!(
+                "invalid tag limit key '{raw_key}': key and value must match ^[a-z][a-z0-9_-]*$"
+            ),
+        )
+        .with_hint("use lowercase slugs separated by a single '=', e.g. 'speed=slow'"));
+    }
+    if !(1..=32).contains(&cap) {
+        return Err(ExertError::new(
+            "E_TAG_LIMIT",
+            id,
+            format!("invalid tag limit value {cap} for '{raw_key}': must be in 1..=32"),
+        )
+        .with_hint(format!(
+            "set '{raw_key}' to an integer between 1 and 32, or remove it"
+        )));
+    }
+    Ok(())
 }
 
 fn record_meta(rec: &Record) -> Option<(&str, bool, &TagMap)> {
@@ -555,6 +598,7 @@ impl Canon {
         let mut errors = Vec::new();
         let mut initial = None;
         let mut session_env = None;
+        let mut tag_limits: BTreeMap<String, usize> = BTreeMap::new();
         let mut states = BTreeMap::new();
         let mut facts = BTreeMap::new();
         let mut execs = BTreeMap::new();
@@ -585,11 +629,30 @@ impl Canon {
                 let rec: Record = match serde_json::from_str(trimmed) {
                     Ok(r) => r,
                     Err(e) => {
-                        errors.push(ExertError::new(
-                            "E_SCHEMA_JSON",
-                            Some(loc),
-                            format!("invalid record JSON: {e}"),
-                        ));
+                        let msg = e.to_string();
+                        if msg.contains("unknown field") {
+                            errors.push(
+                                ExertError::new(
+                                    "E_UNKNOWN_FIELD",
+                                    Some(loc),
+                                    format!("unknown field in record JSON: {msg}"),
+                                )
+                                .with_hint(
+                                    "remove or rename the unknown field to an allowed key (see schemas/exert.v1.json), then run 'exert -n'",
+                                ),
+                            );
+                        } else {
+                            errors.push(
+                                ExertError::new(
+                                    "E_SCHEMA_JSON",
+                                    Some(loc),
+                                    format!("invalid record JSON: {msg}"),
+                                )
+                                .with_hint(
+                                    "fix the record JSON against schemas/exert.v1.json and re-run 'exert -n'",
+                                ),
+                            );
+                        }
                         continue;
                     }
                 };
@@ -634,6 +697,7 @@ impl Canon {
                         root,
                         initial: init,
                         session_env: s_env,
+                        tag_limits: meta_limits,
                         ..
                     } => {
                         if let Some(r) = root {
@@ -644,6 +708,26 @@ impl Canon {
                         }
                         if let Some(se) = s_env {
                             session_env = Some(se.clone());
+                        }
+                        for (k, &cap) in meta_limits {
+                            if let Err(err) = validate_tag_limit_entry(k, cap, Some(loc.clone())) {
+                                errors.push(err);
+                                continue;
+                            }
+                            if let Some(prev) = tag_limits.get(k) {
+                                errors.push(
+                                    ExertError::new(
+                                        "E_TAG_LIMIT",
+                                        Some(loc.clone()),
+                                        format!("duplicate meta.tag_limits key '{k}' (already set to {prev})"),
+                                    )
+                                    .with_hint(format!(
+                                        "keep only one '{k}' entry in meta.tag_limits (override at runtime with --limit {k}:<N>)"
+                                    )),
+                                );
+                                continue;
+                            }
+                            tag_limits.insert(k.clone(), cap);
                         }
                     }
                     Record::State {
@@ -853,6 +937,25 @@ impl Canon {
             }
         }
 
+        for (k, &cap) in &tag_limits {
+            if let Some((axis, val)) = k.split_once('=')
+                && tag_interner.bit_of(axis, val).is_none()
+            {
+                errors.push(
+                    ExertError::new(
+                        "E_TAG_LIMIT",
+                        Some(k.clone()),
+                        format!(
+                            "meta.tag_limits key '{k}' (limit {cap}) is not declared on any node"
+                        ),
+                    )
+                    .with_hint(format!(
+                        "add tag '{axis}: \"{val}\"' to the target node(s) or remove '{k}' from meta.tag_limits, then run 'exert -n'"
+                    )),
+                );
+            }
+        }
+
         if !errors.is_empty() {
             return Err(errors);
         }
@@ -862,6 +965,7 @@ impl Canon {
         Ok(Self {
             initial,
             session_env,
+            tag_limits,
             fingerprint: fnv1a_hex(docs),
             states,
             facts,
@@ -904,6 +1008,36 @@ impl Canon {
         filters
             .iter()
             .all(|f| f.matches(id, kind, enabled, tag_bits, &self.tag_interner))
+    }
+
+    /// Validates and resolves `key=val -> limit` concurrency caps into `(tag_bit_index, max_conc)`.
+    pub fn resolve_tag_limits(
+        &self,
+        limits: &BTreeMap<String, usize>,
+    ) -> Result<Vec<(usize, usize)>, Vec<ExertError>> {
+        let mut out = Vec::with_capacity(limits.len());
+        let mut errs = Vec::new();
+        for (k, &cap) in limits {
+            if let Err(e) = validate_tag_limit_entry(k, cap, Some(k.clone())) {
+                errs.push(e);
+                continue;
+            }
+            let (axis, val) = k.split_once('=').expect("validated '='");
+            match self.tag_interner.bit_of(axis, val) {
+                Some(bit) => out.push((bit, cap)),
+                None => errs.push(
+                    ExertError::new(
+                        "E_TAG_LIMIT",
+                        Some(k.clone()),
+                        format!("tag limit '{k}' is not declared on any node in this canon"),
+                    )
+                    .with_hint(format!(
+                        "declare tag '{axis}: \"{val}\"' on a node or fix/remove '{k}' (run 'exert -n' to verify)"
+                    )),
+                ),
+            }
+        }
+        if errs.is_empty() { Ok(out) } else { Err(errs) }
     }
 
     /// Computes effective tag bitmask for an edge (its own tags unioned with referenced gates/effects).

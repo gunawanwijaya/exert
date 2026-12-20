@@ -23,7 +23,9 @@ fn positive_cli_help_and_version() {
 
     let v = bin().arg("--version").output().expect("version");
     assert!(v.status.success());
-    assert!(String::from_utf8_lossy(&v.stdout).contains("exert 0.6.0"));
+    assert!(
+        String::from_utf8_lossy(&v.stdout).contains(concat!("exert ", env!("CARGO_PKG_VERSION")))
+    );
 }
 
 #[test]
@@ -321,4 +323,79 @@ fn negative_cli_serve_arg_and_missing_file_guards() {
         .output()
         .unwrap();
     assert_eq!(missing.status.code(), Some(1));
+}
+
+#[test]
+fn strict_cli_jobs_and_tag_limit_guards() {
+    for bad in [vec!["-j", "33"], vec!["-j", "abc"], vec!["-j", "-1"]] {
+        let out = bin().args(bad).output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json err");
+        assert_eq!(v["errors"][0]["code"], "E_JOBS");
+        assert!(
+            v["errors"][0]["hint"]
+                .as_str()
+                .is_some_and(|h| !h.is_empty())
+        );
+    }
+
+    let dir = std::env::temp_dir().join(format!(
+        "exert-cli-lim-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let canon = dir.join("lim.jsonl");
+    std::fs::write(
+        &canon,
+        concat!(
+            r#"{"kind":"gate","id":"s1","tags":{"speed":"slow"},"cmd":["sh","-c","printf '{\"data\":true}'"]}"#,
+            "\n",
+            r#"{"kind":"gate","id":"s2","tags":{"speed":"slow"},"cmd":["sh","-c","printf '{\"data\":true}'"]}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let cpath = canon.to_str().unwrap();
+
+    for bad_args in [
+        vec!["-f", cpath, "--limit"],
+        vec!["-f", cpath, "--limit", "speed=slow:0"],
+        vec!["-f", cpath, "--limit", "speed=slow:33"],
+        vec!["-f", cpath, "--limit", "speed:1"],
+        vec![
+            "-f",
+            cpath,
+            "--limit",
+            "speed=slow:1",
+            "--limit",
+            "speed=slow:2",
+        ],
+        vec!["-f", cpath, "--limit", "speed=missing:1"],
+    ] {
+        let out = bin().args(bad_args.clone()).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "args={bad_args:?}");
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json err");
+        assert_eq!(v["errors"][0]["code"], "E_TAG_LIMIT", "args={bad_args:?}");
+        assert!(
+            v["errors"][0]["hint"]
+                .as_str()
+                .is_some_and(|h| !h.is_empty()),
+            "args={bad_args:?}"
+        );
+    }
+
+    let ok_out = bin()
+        .args(["-f", cpath, "-j", "0", "--limit", "speed=slow:1"])
+        .output()
+        .unwrap();
+    assert_eq!(ok_out.status.code(), Some(0));
+    let ok_v: serde_json::Value = serde_json::from_slice(&ok_out.stdout).expect("json ok");
+    assert!(ok_v["data"]["elapsed_ms"].as_u64().is_some());
+    assert!(ok_v["data"]["stage_total_ms"].as_u64().is_some());
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

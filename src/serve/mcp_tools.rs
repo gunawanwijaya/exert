@@ -6,7 +6,7 @@ use crate::fsa::Session;
 use crate::model::{Envelope, ExertError};
 use crate::otel::{KeyValue, MetricKind, MetricValue, SpanKind, StatusCode, now_ns};
 use crate::query::{QueryOpts, query_canon};
-use crate::runner::run_session_traced;
+use crate::runner::{MAX_JOBS, resolve_jobs, run_session_traced};
 use crate::serve::session::SessionHub;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -23,7 +23,7 @@ fn builtin_tool_defs() -> Vec<Value> {
                     "targets": { "type": "array", "items": { "type": "string" } },
                     "filters": { "type": "array", "items": { "type": "string" } },
                     "facts": { "type": "object" },
-                    "jobs": { "type": "integer", "minimum": 1 }
+                    "jobs": { "type": "integer", "minimum": 0, "maximum": 32 }
                 }
             }
         }),
@@ -219,14 +219,31 @@ pub fn call_tool_for_actor(
             if let Some(e) = bad_filter {
                 wrap_envelope(Envelope::err(vec![e]))
             } else {
-                let jobs = args
-                    .get("jobs")
-                    .and_then(Value::as_u64)
-                    .map(|j| j.clamp(1, 32) as usize)
-                    .unwrap_or(1);
-                let facts = extract_facts(args);
-                let sess = Session::check_filtered(hub.canon_snapshot(), targets, &filters, facts);
-                wrap_envelope(run_session_traced(sess, jobs, cancel, &hub.otel))
+                let jobs_res = match args.get("jobs") {
+                    None => Ok(1),
+                    Some(v) => match v.as_u64().and_then(|n| usize::try_from(n).ok()) {
+                        Some(raw) => resolve_jobs(raw),
+                        None => Err(ExertError::new(
+                            "E_BAD_ARGS",
+                            Some("jobs".to_string()),
+                            format!(
+                                "exert_check 'jobs' must be an integer in 0..={MAX_JOBS}, got {v}"
+                            ),
+                        )
+                        .with_hint(format!(
+                            "pass 0 for CPU-core auto-sizing or an integer in 1..={MAX_JOBS}"
+                        ))),
+                    },
+                };
+                match jobs_res {
+                    Ok(jobs) => {
+                        let facts = extract_facts(args);
+                        let sess =
+                            Session::check_filtered(hub.canon_snapshot(), targets, &filters, facts);
+                        wrap_envelope(run_session_traced(sess, jobs, cancel, &hub.otel))
+                    }
+                    Err(e) => wrap_envelope(Envelope::err(vec![e])),
+                }
             }
         }
         "exert_probe" => {

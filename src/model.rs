@@ -57,7 +57,7 @@ pub type TagMap = BTreeMap<String, TagValue>;
 
 /// Tagged `.exert.jsonl` record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Record {
     /// File-level metadata header declaring schema, relative working root, and optional initial FSA state.
     Meta {
@@ -73,6 +73,9 @@ pub enum Record {
         /// Optional env var key holding the 64-hex-char HMAC-SHA256 session cookie secret.
         #[serde(skip_serializing_if = "Option::is_none")]
         session_env: Option<String>,
+        /// Optional per-tag concurrency limits (`{ "speed=slow": 1 }`, values in `1..=32`).
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        tag_limits: BTreeMap<String, usize>,
     },
     /// Optional explicit FSA state declaration acting as a runtime circuit-breaker when `enabled: false`.
     State {
@@ -320,7 +323,7 @@ pub enum Record {
 
 /// Resolved external handler specification for a `tool` or `gate` call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Handler {
     /// Subprocess argv invocation anchored to `cwd`.
     Cmd {
@@ -368,7 +371,10 @@ pub struct ExertError {
     pub msg: Vec<String>,
     /// Optional structured error details.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub detail: Option<Value>,
+    pub detail: Option<alloc::boxed::Box<Value>>,
+    /// Optional concrete remediation follow-up hint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 impl ExertError {
@@ -379,7 +385,14 @@ impl ExertError {
             id,
             msg: alloc::vec![msg.into()],
             detail: None,
+            hint: None,
         }
+    }
+
+    /// Attaches a concrete remediation hint explaining how to fix the error.
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
     }
 }
 

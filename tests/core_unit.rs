@@ -156,7 +156,8 @@ fn positive_spread_dot_path_env_and_dp_memo() {
     assert_eq!(shared_calls, 1, "shared tool must be DP-memoized");
     if let Envelope::Data { data } = env {
         assert_eq!(data["stage_ms"]["shared"], 3);
-        assert!(data["elapsed_ms"].as_u64().unwrap() >= 9);
+        assert!(data["stage_total_ms"].as_u64().unwrap() >= 9);
+        assert!(data.get("elapsed_ms").is_none());
     }
 }
 
@@ -1374,4 +1375,261 @@ fn negative_ffi_error_paths() {
         "E_FFI_JSON"
     );
     let _ = call_raw(OP_CLEAR, b"");
+}
+
+#[cfg(feature = "cmd")]
+#[test]
+fn runner_wall_clock_elapsed_vs_stage_total() {
+    let raw = r#"
+{"kind":"gate","id":"g1","cmd":["sh","-c","sleep 0.2 && printf '{\"data\":true}'"]}
+{"kind":"gate","id":"g2","cmd":["sh","-c","sleep 0.2 && printf '{\"data\":true}'"]}
+"#;
+    let canon = exert::canon::Canon::parse_sources(&[exert::canon::SourceDoc {
+        name: "wall.jsonl",
+        root: ".",
+        content: raw,
+    }])
+    .expect("valid canon");
+    let sess = exert::fsa::Session::check(
+        canon,
+        vec!["g1".into(), "g2".into()],
+        std::collections::BTreeMap::new(),
+    );
+    let env = exert::runner::run_session_jobs(sess, 2, None);
+    let exert::model::Envelope::Data { data } = env else {
+        panic!("expected ok envelope, got {env:?}");
+    };
+    let s1 = data["stage_ms"]["g1"].as_u64().expect("g1 stage_ms");
+    let s2 = data["stage_ms"]["g2"].as_u64().expect("g2 stage_ms");
+    let stage_total = data["stage_total_ms"].as_u64().expect("stage_total_ms");
+    let elapsed = data["elapsed_ms"].as_u64().expect("elapsed_ms");
+    assert_eq!(stage_total, s1 + s2);
+    assert!(
+        s1 >= 150 && s2 >= 150,
+        "expected >=150ms each, got s1={s1} s2={s2}"
+    );
+    assert!(
+        elapsed + 80 <= stage_total,
+        "expected wall elapsed_ms ({elapsed}) to overlap well below stage_total_ms ({stage_total})"
+    );
+}
+
+#[cfg(feature = "cmd")]
+#[test]
+fn runner_work_conserving_pool_avoids_hol_blocking() {
+    let sentinel = std::env::temp_dir().join(format!(
+        "exert-hol-{}-{}.done",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_file(&sentinel);
+    let raw = format!(
+        "{}\n{}\n{}\n",
+        serde_json::json!({
+            "kind": "gate",
+            "id": "a_slow",
+            "cmd": ["sh", "-c", "sleep 0.5 && : > \"$1\" && printf '{\"data\":true}'", "--", sentinel.to_string_lossy()]
+        }),
+        serde_json::json!({
+            "kind": "gate",
+            "id": "b_fast",
+            "cmd": ["sh", "-c", "sleep 0.04 && printf '{\"data\":true}'"]
+        }),
+        serde_json::json!({
+            "kind": "gate",
+            "id": "c_fast",
+            "cmd": ["sh", "-c", "test ! -e \"$1\" && printf '{\"data\":true}'", "--", sentinel.to_string_lossy()]
+        }),
+    );
+    let canon = exert::canon::Canon::parse_sources(&[exert::canon::SourceDoc {
+        name: "hol.jsonl",
+        root: ".",
+        content: &raw,
+    }])
+    .expect("valid canon");
+    let sess = exert::fsa::Session::check(
+        canon,
+        vec!["a_slow".into(), "b_fast".into(), "c_fast".into()],
+        std::collections::BTreeMap::new(),
+    );
+    let env = exert::runner::run_session_jobs(sess, 2, None);
+    let _ = std::fs::remove_file(&sentinel);
+    assert!(
+        env.is_ok(),
+        "c_fast should start immediately after b_fast finishes instead of waiting behind a_slow: {env:?}"
+    );
+}
+
+#[cfg(all(feature = "cmd", feature = "otel"))]
+#[test]
+fn runner_traced_otel_spans_overlap_real_windows() {
+    let raw = r#"
+{"kind":"gate","id":"g1","cmd":["sh","-c","sleep 0.5 && printf '{\"data\":true}'"]}
+{"kind":"gate","id":"g2","cmd":["sh","-c","sleep 0.12 && printf '{\"data\":true}'"]}
+"#;
+    let canon = exert::canon::Canon::parse_sources(&[exert::canon::SourceDoc {
+        name: "otel_overlap.jsonl",
+        root: ".",
+        content: raw,
+    }])
+    .expect("valid canon");
+    let sess = exert::fsa::Session::check(
+        canon,
+        vec!["g1".into(), "g2".into()],
+        std::collections::BTreeMap::new(),
+    );
+    let otel = exert::otel::OtelHub::local(64, None);
+    let env = exert::runner::run_session_traced(sess, 2, None, &otel);
+    let exert::model::Envelope::Data { data } = env else {
+        panic!("expected ok envelope, got {env:?}");
+    };
+    let elapsed = data["elapsed_ms"].as_u64().expect("elapsed_ms");
+    let stage_total = data["stage_total_ms"].as_u64().expect("stage_total_ms");
+    assert!(
+        elapsed < stage_total,
+        "expected wall elapsed_ms ({elapsed}) < stage_total_ms ({stage_total})"
+    );
+
+    let snap = otel.snapshot_json(16);
+    let spans = snap["spans"].as_array().expect("spans array");
+    let find_span = |name: &str| {
+        spans
+            .iter()
+            .find(|s| s["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("missing span {name} in {spans:?}"))
+    };
+    let s1 = find_span("exec.node.g1");
+    let s2 = find_span("exec.node.g2");
+    let s1_start = s1["start_time_unix_nano"].as_u64().expect("s1 start");
+    let s1_end = s1["end_time_unix_nano"].as_u64().expect("s1 end");
+    let s2_start = s2["start_time_unix_nano"].as_u64().expect("s2 start");
+    let s2_end = s2["end_time_unix_nano"].as_u64().expect("s2 end");
+
+    assert!(
+        s1_start < s2_end && s2_start < s1_end,
+        "parallel spans must overlap: g1=[{s1_start},{s1_end}] g2=[{s2_start},{s2_end}]"
+    );
+    assert!(
+        s2_end.saturating_add(150_000_000) <= s1_end,
+        "g2 end_ns must reflect real finish rather than g1 tail: g1_end={s1_end} g2_end={s2_end}"
+    );
+}
+
+#[test]
+fn strict_unknown_field_fails_with_hint() {
+    let raw = r#"
+{"kind":"meta","bogus":true}
+{"kind":"gate","id":"g1","pool":"heavy","op":"check"}
+"#;
+    let errs = exert::canon::Canon::parse_sources(&[exert::canon::SourceDoc {
+        name: "strict.jsonl",
+        root: ".",
+        content: raw,
+    }])
+    .expect_err("unknown fields must fail closed");
+    assert_eq!(errs.len(), 2);
+    for err in errs {
+        assert_eq!(err.code, "E_UNKNOWN_FIELD");
+        assert!(err.hint.as_deref().is_some_and(|h| !h.is_empty()));
+    }
+}
+
+#[test]
+fn strict_tag_limits_validation_cases() {
+    let cases = [
+        r#"{"kind":"meta","tag_limits":{"speed":1}}"#,
+        r#"{"kind":"meta","tag_limits":{"Speed=slow":1}}"#,
+        r#"{"kind":"meta","tag_limits":{"speed=slow":0}}"#,
+        r#"{"kind":"meta","tag_limits":{"speed=slow":33}}"#,
+        "{\"kind\":\"meta\",\"tag_limits\":{\"speed=slow\":1}}\n{\"kind\":\"meta\",\"tag_limits\":{\"speed=slow\":2}}\n{\"kind\":\"gate\",\"id\":\"g\",\"tags\":{\"speed\":\"slow\"},\"op\":\"ok\"}",
+        "{\"kind\":\"meta\",\"tag_limits\":{\"speed=missing\":1}}\n{\"kind\":\"gate\",\"id\":\"g\",\"tags\":{\"speed\":\"slow\"},\"op\":\"ok\"}",
+    ];
+    for (idx, raw) in cases.iter().enumerate() {
+        let errs = exert::canon::Canon::parse_sources(&[exert::canon::SourceDoc {
+            name: "lim.jsonl",
+            root: ".",
+            content: raw,
+        }])
+        .expect_err(&format!("case {idx} must fail"));
+        assert!(!errs.is_empty(), "case {idx} must fail");
+        assert_eq!(errs[0].code, "E_TAG_LIMIT", "case {idx}: {:?}", errs[0]);
+        assert!(
+            errs[0].hint.as_deref().is_some_and(|h| !h.is_empty()),
+            "case {idx} missing hint: {:?}",
+            errs[0]
+        );
+    }
+}
+
+#[cfg(feature = "cmd")]
+#[test]
+fn strict_resolve_jobs_and_parse_tag_limit_arg() {
+    let auto = exert::runner::resolve_jobs(0).expect("0 auto-sizes");
+    assert!((1..=exert::runner::MAX_JOBS).contains(&auto));
+    assert_eq!(exert::runner::resolve_jobs(1).unwrap(), 1);
+    assert_eq!(
+        exert::runner::resolve_jobs(exert::runner::MAX_JOBS).unwrap(),
+        exert::runner::MAX_JOBS
+    );
+    let err = exert::runner::resolve_jobs(exert::runner::MAX_JOBS + 1)
+        .expect_err("must reject > MAX_JOBS");
+    assert_eq!(err.code, "E_JOBS");
+    assert!(err.hint.is_some());
+
+    assert_eq!(
+        exert::runner::parse_tag_limit_arg("speed=slow:2").unwrap(),
+        ("speed=slow".to_string(), 2)
+    );
+    for bad in [
+        "speed=slow",
+        "speed=slow:0",
+        "speed=slow:33",
+        "speed:1",
+        "speed=slow:abc",
+    ] {
+        let e = exert::runner::parse_tag_limit_arg(bad).expect_err(bad);
+        assert_eq!(e.code, "E_TAG_LIMIT");
+        assert!(e.hint.is_some());
+    }
+}
+
+#[cfg(feature = "cmd")]
+#[test]
+fn runner_tag_limits_cap_slow_nodes_while_fast_overlaps() {
+    let raw = r#"
+{"kind":"meta","tag_limits":{"speed=slow":1}}
+{"kind":"gate","id":"s1","tags":{"speed":"slow"},"cmd":["sh","-c","sleep 0.2 && printf '{\"data\":true}'"]}
+{"kind":"gate","id":"s2","tags":{"speed":"slow"},"cmd":["sh","-c","sleep 0.2 && printf '{\"data\":true}'"]}
+{"kind":"gate","id":"f1","tags":{"speed":"fast"},"cmd":["sh","-c","sleep 0.15 && printf '{\"data\":true}'"]}
+"#;
+    let canon = exert::canon::Canon::parse_sources(&[exert::canon::SourceDoc {
+        name: "cap.jsonl",
+        root: ".",
+        content: raw,
+    }])
+    .expect("valid canon");
+    let sess = exert::fsa::Session::check(
+        canon,
+        vec!["s1".into(), "s2".into(), "f1".into()],
+        std::collections::BTreeMap::new(),
+    );
+    let env = exert::runner::run_session_jobs(sess, 3, None);
+    let exert::model::Envelope::Data { data } = env else {
+        panic!("expected ok envelope, got {env:?}");
+    };
+    let s1 = data["stage_ms"]["s1"].as_u64().unwrap();
+    let s2 = data["stage_ms"]["s2"].as_u64().unwrap();
+    let stage_total = data["stage_total_ms"].as_u64().unwrap();
+    let elapsed = data["elapsed_ms"].as_u64().unwrap();
+    assert!(
+        elapsed + 40 >= s1 + s2,
+        "speed=slow:1 must serialize s1 ({s1}) and s2 ({s2}), got elapsed={elapsed}"
+    );
+    assert!(
+        elapsed + 60 < stage_total,
+        "fast gate must overlap slow gate: elapsed={elapsed} stage_total={stage_total}"
+    );
 }

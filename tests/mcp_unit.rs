@@ -69,6 +69,52 @@ fn positive_mcp_initialize_tools_resources_completions_and_prompts() {
             .any(|n| n["method"] == "notifications/progress")
     );
 
+    let chk_auto = dispatch_rpc(
+        &hub,
+        "s1",
+        &json!({
+            "jsonrpc":"2.0","id":30,"method":"tools/call",
+            "params":{"name":"exert_check","arguments":{"targets":["chk"],"jobs":0}}
+        }),
+    )
+    .response
+    .unwrap();
+    assert_eq!(chk_auto["result"]["isError"], false);
+    assert!(
+        chk_auto["result"]["structuredContent"]["data"]["elapsed_ms"]
+            .as_u64()
+            .is_some()
+    );
+    assert!(
+        chk_auto["result"]["structuredContent"]["data"]["stage_total_ms"]
+            .as_u64()
+            .is_some()
+    );
+
+    for (id, bad_jobs, expected_code) in [
+        (31, json!(33), "E_JOBS"),
+        (32, json!(-1), "E_BAD_ARGS"),
+        (33, json!("2"), "E_BAD_ARGS"),
+    ] {
+        let resp = dispatch_rpc(
+            &hub,
+            "s1",
+            &json!({
+                "jsonrpc":"2.0","id":id,"method":"tools/call",
+                "params":{"name":"exert_check","arguments":{"targets":["chk"],"jobs":bad_jobs}}
+            }),
+        )
+        .response
+        .unwrap();
+        assert_eq!(resp["result"]["isError"], true, "jobs={bad_jobs}");
+        let err = &resp["result"]["structuredContent"]["errors"][0];
+        assert_eq!(err["code"], expected_code, "jobs={bad_jobs}");
+        assert!(
+            err["hint"].as_str().is_some_and(|h| !h.is_empty()),
+            "jobs={bad_jobs} missing hint: {err}"
+        );
+    }
+
     // Run exert_probe & exert_step
     let prb = dispatch_rpc(
         &hub,
@@ -1218,6 +1264,66 @@ fn positive_and_negative_admin_openapi_contract_and_auth() {
     );
     assert_eq!(chk_code, 200);
     assert!(chk_body.contains("g.ok"));
+    let chk_json: Value = serde_json::from_str(&chk_body).expect("check json");
+    assert!(chk_json["data"]["elapsed_ms"].as_u64().is_some());
+    assert!(chk_json["data"]["stage_total_ms"].as_u64().is_some());
+
+    let (auto_code, _, _) = http_call(
+        port,
+        "POST",
+        "/admin/check",
+        &[("Cookie", &admin_cookie), ("X-Exert-Csrf", &csrf)],
+        r#"{"filters":["speed=fast"],"jobs":0}"#,
+    );
+    assert_eq!(auto_code, 200);
+
+    let (max_code, _, max_body) = http_call(
+        port,
+        "POST",
+        "/admin/check",
+        &[("Cookie", &admin_cookie), ("X-Exert-Csrf", &csrf)],
+        r#"{"filters":["speed=fast"],"jobs":33}"#,
+    );
+    assert_eq!(max_code, 422);
+    let max_json: Value = serde_json::from_str(&max_body).expect("max jobs json");
+    assert_eq!(max_json["errors"][0]["code"], "E_JOBS");
+    assert!(
+        max_json["errors"][0]["hint"]
+            .as_str()
+            .is_some_and(|h| !h.is_empty())
+    );
+
+    let (neg_code, _, neg_body) = http_call(
+        port,
+        "POST",
+        "/admin/check",
+        &[("Cookie", &admin_cookie), ("X-Exert-Csrf", &csrf)],
+        r#"{"filters":["speed=fast"],"jobs":-1}"#,
+    );
+    assert_eq!(neg_code, 400);
+    let neg_json: Value = serde_json::from_str(&neg_body).expect("neg jobs json");
+    assert_eq!(neg_json["errors"][0]["code"], "E_BAD_JSON");
+    assert!(
+        neg_json["errors"][0]["hint"]
+            .as_str()
+            .is_some_and(|h| !h.is_empty())
+    );
+
+    let (unk_code, _, unk_body) = http_call(
+        port,
+        "POST",
+        "/admin/check",
+        &[("Cookie", &admin_cookie), ("X-Exert-Csrf", &csrf)],
+        r#"{"filters":["speed=fast"],"bogus":true}"#,
+    );
+    assert_eq!(unk_code, 400);
+    let unk_json: Value = serde_json::from_str(&unk_body).expect("unk field json");
+    assert_eq!(unk_json["errors"][0]["code"], "E_UNKNOWN_FIELD");
+    assert!(
+        unk_json["errors"][0]["hint"]
+            .as_str()
+            .is_some_and(|h| !h.is_empty())
+    );
 
     let (otel_code, _, otel_body) = http_call(
         port,

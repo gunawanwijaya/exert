@@ -5,9 +5,11 @@ use crate::model::{BatchOut, CallReq, Envelope, ExertError, Handler};
 #[cfg(feature = "otel")]
 use crate::otel::{KeyValue, MetricKind, MetricValue, OtelHub, SpanKind, StatusCode, now_ns};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -102,11 +104,15 @@ pub fn exec_call_cancellable(req: &CallReq, cancel: Option<&AtomicBool>) -> Enve
                 code: String::from("E_EXEC_SPAWN"),
                 id: Some(req.id.clone()),
                 msg: vec![format!("failed to spawn '{}': {e}", argv[0])],
-                detail: Some(json!({
+                detail: Some(Box::new(json!({
                     "argv": argv,
                     "cwd": cwd,
                     "elapsed_ms": t0.elapsed().as_millis() as u64,
-                })),
+                }))),
+                hint: Some(format!(
+                    "verify '{}' is installed and executable on PATH (or check cwd '{}')",
+                    argv[0], cwd
+                )),
             }]);
         }
     };
@@ -169,12 +175,15 @@ pub fn exec_call_cancellable(req: &CallReq, cancel: Option<&AtomicBool>) -> Enve
                             argv[0],
                             req.timeout_ms.unwrap_or(0)
                         )],
-                        detail: Some(json!({
+                        detail: Some(Box::new(json!({
                             "argv": argv,
                             "cwd": cwd,
                             "timeout_ms": req.timeout_ms,
                             "elapsed_ms": t0.elapsed().as_millis() as u64,
-                        })),
+                        }))),
+                        hint: Some(
+                            "raise timeout_ms on the node or cap concurrency with meta.tag_limits / --limit".to_string(),
+                        ),
                     }]);
                 }
                 thread::sleep(Duration::from_millis(2));
@@ -230,12 +239,13 @@ pub fn exec_call_cancellable(req: &CallReq, cancel: Option<&AtomicBool>) -> Enve
         code: String::from("E_GATE_FAILED"),
         id: Some(req.id.clone()),
         msg: lines,
-        detail: Some(json!({
+        detail: Some(Box::new(json!({
             "argv": argv,
             "cwd": cwd,
             "exit_code": status.code().unwrap_or(-1),
             "elapsed_ms": t0.elapsed().as_millis() as u64,
-        })),
+        }))),
+        hint: None,
     }])
 }
 
@@ -249,45 +259,217 @@ pub fn run_session(sess: Session) -> Envelope {
     run_session_jobs(sess, 1, None)
 }
 
-/// Drives a Sans-I/O [`Session`] across parallel Kahn waves with up to `jobs` concurrent subprocesses.
-pub fn run_session_jobs(mut sess: Session, jobs: usize, cancel: Option<&AtomicBool>) -> Envelope {
+struct CallOutcome {
+    id: String,
+    env: Envelope,
+    elapsed_ms: u64,
+    #[cfg(feature = "otel")]
+    start_ns: u64,
+    #[cfg(feature = "otel")]
+    end_ns: u64,
+}
+
+fn exec_timed(call: &CallReq, cancel: Option<&AtomicBool>) -> CallOutcome {
+    #[cfg(feature = "otel")]
+    let start_ns = now_ns();
+    let t0 = Instant::now();
+    let env = exec_call_cancellable(call, cancel);
+    let elapsed_ms = t0.elapsed().as_millis() as u64;
+    #[cfg(feature = "otel")]
+    let end_ns = now_ns().max(start_ns);
+    CallOutcome {
+        id: call.id.clone(),
+        env,
+        elapsed_ms,
+        #[cfg(feature = "otel")]
+        start_ns,
+        #[cfg(feature = "otel")]
+        end_ns,
+    }
+}
+
+fn stamp_elapsed_ms(mut env: Envelope, wall_ms: u64) -> Envelope {
+    if let Envelope::Data {
+        data: Value::Object(ref mut map),
+    } = env
+    {
+        map.insert("elapsed_ms".to_string(), json!(wall_ms));
+    }
+    env
+}
+
+/// Maximum explicit worker threads allowed across CLI, HTTP, and MCP (`0` auto-sizes within `1..=MAX_JOBS`).
+pub const MAX_JOBS: usize = 32;
+
+/// Validates and resolves `jobs` (`0` = host CPU cores capped to `MAX_JOBS`, `1..=MAX_JOBS` = explicit, `> MAX_JOBS` = error).
+pub fn resolve_jobs(raw: usize) -> Result<usize, ExertError> {
+    if raw == 0 {
+        Ok(thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(1)
+            .clamp(1, MAX_JOBS))
+    } else if raw <= MAX_JOBS {
+        Ok(raw)
+    } else {
+        Err(
+            ExertError::new("E_JOBS", None, format!("jobs={raw} exceeds max {MAX_JOBS}"))
+                .with_hint(format!(
+                    "pass 0 for CPU-core auto-sizing or an integer in 1..={MAX_JOBS}"
+                )),
+        )
+    }
+}
+
+/// Parses a CLI `--limit <key>=<value>:<N>` override (`N` in `1..=MAX_JOBS`).
+pub fn parse_tag_limit_arg(raw: &str) -> Result<(String, usize), ExertError> {
+    let Some((key_val, raw_cap)) = raw.rsplit_once(':') else {
+        return Err(ExertError::new(
+            "E_TAG_LIMIT",
+            None,
+            format!("invalid --limit '{raw}': expected '<key>=<value>:<N>'"),
+        )
+        .with_hint("example: --limit speed=slow:1"));
+    };
+    let cap = raw_cap.parse::<usize>().map_err(|_| {
+        ExertError::new(
+            "E_TAG_LIMIT",
+            None,
+            format!("invalid --limit cap '{raw_cap}' in '{raw}': expected integer 1..={MAX_JOBS}"),
+        )
+        .with_hint("example: --limit speed=slow:1")
+    })?;
+    if !(1..=MAX_JOBS).contains(&cap) {
+        return Err(ExertError::new(
+            "E_TAG_LIMIT",
+            None,
+            format!("invalid --limit cap {cap} for '{key_val}': must be in 1..={MAX_JOBS}"),
+        )
+        .with_hint(format!(
+            "pass an integer in 1..={MAX_JOBS}, e.g. --limit {key_val}:1"
+        )));
+    }
+    if !key_val.contains('=') {
+        return Err(ExertError::new(
+            "E_TAG_LIMIT",
+            None,
+            format!("invalid --limit tag '{key_val}' in '{raw}': expected '<key>=<value>:<N>'"),
+        )
+        .with_hint("example: --limit speed=slow:1"));
+    }
+    Ok((key_val.to_string(), cap))
+}
+
+fn prepare_limits(
+    sess: &Session,
+    overrides: &BTreeMap<String, usize>,
+) -> Result<Vec<(usize, usize)>, Vec<ExertError>> {
+    let mut merged = sess.canon().tag_limits.clone();
+    for (k, &v) in overrides {
+        merged.insert(k.clone(), v);
+    }
+    if merged.is_empty() {
+        return Ok(Vec::new());
+    }
+    sess.canon().resolve_tag_limits(&merged)
+}
+
+fn build_call_limits(
+    sess: &Session,
+    calls: &[CallReq],
+    resolved_limits: &[(usize, usize)],
+) -> Vec<Vec<usize>> {
+    if resolved_limits.is_empty() {
+        return Vec::new();
+    }
+    calls
+        .iter()
+        .map(|call| {
+            let Some(bits) = sess.canon().record_tag_bits.get(&call.id) else {
+                return Vec::new();
+            };
+            resolved_limits
+                .iter()
+                .enumerate()
+                .filter_map(|(lim_idx, (bit, _))| bits.contains(*bit).then_some(lim_idx))
+                .collect()
+        })
+        .collect()
+}
+
+/// Drives a Sans-I/O [`Session`] across parallel Kahn waves honoring `meta.tag_limits`.
+pub fn run_session_jobs(sess: Session, jobs: usize, cancel: Option<&AtomicBool>) -> Envelope {
+    run_session_jobs_with_limits(sess, jobs, &BTreeMap::new(), cancel)
+}
+
+/// Drives a Sans-I/O [`Session`] across parallel Kahn waves with runtime `tag_limits` overrides.
+pub fn run_session_jobs_with_limits(
+    mut sess: Session,
+    jobs: usize,
+    overrides: &BTreeMap<String, usize>,
+    cancel: Option<&AtomicBool>,
+) -> Envelope {
     let max_workers = jobs.max(1);
+    let resolved_limits = match prepare_limits(&sess, overrides) {
+        Ok(l) => l,
+        Err(errs) => return Envelope::err(errs),
+    };
+    let wall_t0 = Instant::now();
     loop {
         match sess.next_ready_batch() {
             BatchOut::Calls { calls } => {
-                let outcomes = execute_wave(&calls, max_workers, cancel);
-                for (id, env, elapsed_ms) in outcomes {
-                    if let Err(e) = sess.resume_timed(&id, env, Some(elapsed_ms)) {
+                let call_limits = build_call_limits(&sess, &calls, &resolved_limits);
+                let outcomes =
+                    execute_wave(&calls, max_workers, &resolved_limits, &call_limits, cancel);
+                for outcome in outcomes {
+                    if let Err(e) =
+                        sess.resume_timed(&outcome.id, outcome.env, Some(outcome.elapsed_ms))
+                    {
                         return Envelope::err(vec![e]);
                     }
                 }
             }
-            BatchOut::Done { result } => return result,
+            BatchOut::Done { result } => {
+                return stamp_elapsed_ms(result, wall_t0.elapsed().as_millis() as u64);
+            }
         }
     }
 }
 
-/// Drives a Sans-I/O [`Session`] across parallel Kahn waves and records real `exec.node` spans & metrics into `otel`.
+/// Drives a Sans-I/O [`Session`] across parallel Kahn waves honoring `meta.tag_limits` and emits OTel telemetry.
 #[cfg(feature = "otel")]
 pub fn run_session_traced(
-    mut sess: Session,
+    sess: Session,
     jobs: usize,
     cancel: Option<&AtomicBool>,
     otel: &OtelHub,
 ) -> Envelope {
+    run_session_traced_with_limits(sess, jobs, &BTreeMap::new(), cancel, otel)
+}
+
+/// Drives a Sans-I/O [`Session`] with runtime `tag_limits` overrides and records real `exec.node` spans & metrics.
+#[cfg(feature = "otel")]
+pub fn run_session_traced_with_limits(
+    mut sess: Session,
+    jobs: usize,
+    overrides: &BTreeMap<String, usize>,
+    cancel: Option<&AtomicBool>,
+    otel: &OtelHub,
+) -> Envelope {
     let max_workers = jobs.max(1);
+    let resolved_limits = match prepare_limits(&sess, overrides) {
+        Ok(l) => l,
+        Err(errs) => return Envelope::err(errs),
+    };
+    let wall_t0 = Instant::now();
     loop {
         match sess.next_ready_batch() {
             BatchOut::Calls { calls } => {
-                let wave_start_ns = now_ns();
-                let outcomes = execute_wave(&calls, max_workers, cancel);
-                for (id, env, elapsed_ms) in outcomes {
-                    let end_ns = now_ns();
-                    let start_ns = end_ns
-                        .saturating_sub(elapsed_ms.saturating_mul(1_000_000))
-                        .max(wave_start_ns.min(end_ns));
-                    let ok = env.is_ok();
-                    let status_msg = match &env {
+                let call_limits = build_call_limits(&sess, &calls, &resolved_limits);
+                let outcomes =
+                    execute_wave(&calls, max_workers, &resolved_limits, &call_limits, cancel);
+                for outcome in outcomes {
+                    let ok = outcome.env.is_ok();
+                    let status_msg = match &outcome.env {
                         Envelope::Data { .. } => String::new(),
                         Envelope::Errors { errors } => errors
                             .first()
@@ -295,14 +477,14 @@ pub fn run_session_traced(
                             .unwrap_or_default(),
                     };
                     let attrs = vec![
-                        KeyValue::str("exert.node_id", id.clone()),
+                        KeyValue::str("exert.node_id", outcome.id.clone()),
                         KeyValue::bool("exert.ok", ok),
-                        KeyValue::int("exert.elapsed_ms", elapsed_ms as i64),
+                        KeyValue::int("exert.elapsed_ms", outcome.elapsed_ms as i64),
                     ];
                     otel.emit_span(
-                        format!("exec.node.{id}"),
+                        format!("exec.node.{}", outcome.id),
                         SpanKind::Internal,
-                        (start_ns, end_ns),
+                        (outcome.start_ns, outcome.end_ns),
                         (
                             if ok {
                                 StatusCode::Ok
@@ -317,54 +499,119 @@ pub fn run_session_traced(
                         "exert.node.duration_ms",
                         "ms",
                         MetricKind::Gauge,
-                        MetricValue::Double(elapsed_ms as f64),
+                        MetricValue::Double(outcome.elapsed_ms as f64),
                         attrs,
                     );
-                    if let Err(e) = sess.resume_timed(&id, env, Some(elapsed_ms)) {
+                    if let Err(e) =
+                        sess.resume_timed(&outcome.id, outcome.env, Some(outcome.elapsed_ms))
+                    {
                         return Envelope::err(vec![e]);
                     }
                 }
             }
-            BatchOut::Done { result } => return result,
+            BatchOut::Done { result } => {
+                return stamp_elapsed_ms(result, wall_t0.elapsed().as_millis() as u64);
+            }
         }
     }
+}
+
+struct LimitedState {
+    pending: Vec<usize>,
+    active_counts: Vec<usize>,
 }
 
 fn execute_wave(
     calls: &[CallReq],
     max_workers: usize,
+    resolved_limits: &[(usize, usize)],
+    call_limits: &[Vec<usize>],
     cancel: Option<&AtomicBool>,
-) -> Vec<(String, Envelope, u64)> {
+) -> Vec<CallOutcome> {
     if max_workers <= 1 || calls.len() <= 1 {
-        return calls
-            .iter()
-            .map(|c| {
-                let t0 = Instant::now();
-                let env = exec_call_cancellable(c, cancel);
-                (c.id.clone(), env, t0.elapsed().as_millis() as u64)
-            })
-            .collect();
+        return calls.iter().map(|c| exec_timed(c, cancel)).collect();
     }
 
-    let mut out = Vec::with_capacity(calls.len());
-    for chunk in calls.chunks(max_workers) {
-        let mut results: Vec<(String, Envelope, u64)> = thread::scope(|scope| {
-            let handles: Vec<_> = chunk
-                .iter()
-                .map(|call| {
-                    scope.spawn(move || {
-                        let t0 = Instant::now();
-                        let env = exec_call_cancellable(call, cancel);
-                        (call.id.clone(), env, t0.elapsed().as_millis() as u64)
+    let workers = max_workers.min(calls.len());
+    let mut indexed: Vec<(usize, CallOutcome)> = if resolved_limits.is_empty() {
+        let next = AtomicUsize::new(0);
+        thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut local = Vec::new();
+                        loop {
+                            let idx = next.fetch_add(1, Ordering::Relaxed);
+                            if idx >= calls.len() {
+                                break;
+                            }
+                            local.push((idx, exec_timed(&calls[idx], cancel)));
+                        }
+                        local
                     })
                 })
                 .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().expect("wave worker thread panicked"))
-                .collect()
+            let mut all = Vec::with_capacity(calls.len());
+            for h in handles {
+                all.extend(h.join().expect("wave worker thread panicked"));
+            }
+            all
+        })
+    } else {
+        let state = Mutex::new(LimitedState {
+            pending: (0..calls.len()).collect(),
+            active_counts: vec![0; resolved_limits.len()],
         });
-        out.append(&mut results);
-    }
-    out
+        let cvar = Condvar::new();
+        thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut local = Vec::new();
+                        loop {
+                            let pick = {
+                                let mut st = state.lock().expect("wave scheduler lock");
+                                loop {
+                                    if let Some(pos) = st.pending.iter().position(|&idx| {
+                                        call_limits[idx].iter().all(|&lim_idx| {
+                                            st.active_counts[lim_idx] < resolved_limits[lim_idx].1
+                                        })
+                                    }) {
+                                        let idx = st.pending.remove(pos);
+                                        for &lim_idx in &call_limits[idx] {
+                                            st.active_counts[lim_idx] += 1;
+                                        }
+                                        break Some(idx);
+                                    }
+                                    if st.pending.is_empty() {
+                                        break None;
+                                    }
+                                    st = cvar.wait(st).expect("wave scheduler wait");
+                                }
+                            };
+                            let Some(idx) = pick else { break };
+                            let outcome = exec_timed(&calls[idx], cancel);
+                            {
+                                let mut st = state.lock().expect("wave scheduler lock");
+                                for &lim_idx in &call_limits[idx] {
+                                    st.active_counts[lim_idx] =
+                                        st.active_counts[lim_idx].saturating_sub(1);
+                                }
+                                cvar.notify_all();
+                            }
+                            local.push((idx, outcome));
+                        }
+                        local
+                    })
+                })
+                .collect();
+            let mut all = Vec::with_capacity(calls.len());
+            for h in handles {
+                all.extend(h.join().expect("wave worker thread panicked"));
+            }
+            all
+        })
+    };
+    indexed.sort_unstable_by_key(|(idx, _)| *idx);
+    indexed.into_iter().map(|(_, out)| out).collect()
 }

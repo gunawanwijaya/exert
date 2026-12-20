@@ -35,6 +35,7 @@ pub fn from_gha(input: &str) -> Result<Vec<Record>, ExertError> {
         root: Some(String::from(".")),
         initial: None,
         session_env: None,
+        tag_limits: Default::default(),
     });
 
     let mut in_jobs = false;

@@ -498,7 +498,7 @@ impl Session {
                                 "waived": waived,
                                 "results": out,
                                 "stage_ms": self.stage_ms,
-                                "elapsed_ms": total_stage_ms(&self.stage_ms),
+                                "stage_total_ms": total_stage_ms(&self.stage_ms),
                             }))
                         } else {
                             Envelope::err(errors.clone())
@@ -561,7 +561,7 @@ impl Session {
                             "passable": passable,
                             "blocked": blocked,
                             "stage_ms": self.stage_ms,
-                            "elapsed_ms": total_stage_ms(&self.stage_ms),
+                            "stage_total_ms": total_stage_ms(&self.stage_ms),
                         }));
                         self.done = Some(env.clone());
                         return BatchOut::Done { result: env };
@@ -755,7 +755,7 @@ impl Session {
                                     "effects": effect_results,
                                     "waived": waived,
                                     "stage_ms": self.stage_ms,
-                                    "elapsed_ms": total_stage_ms(&self.stage_ms),
+                                    "stage_total_ms": total_stage_ms(&self.stage_ms),
                                 }));
                                 self.done = Some(env.clone());
                                 return BatchOut::Done { result: env };
@@ -795,7 +795,7 @@ impl Session {
                                         "waived": waived,
                                         "errors": edge_errs,
                                         "stage_ms": self.stage_ms,
-                                        "elapsed_ms": total_stage_ms(&self.stage_ms),
+                                        "stage_total_ms": total_stage_ms(&self.stage_ms),
                                     }))
                                 }
                             } else {
@@ -818,7 +818,7 @@ impl Session {
                                 "effects": effect_results,
                                 "waived": waived,
                                 "stage_ms": self.stage_ms,
-                                "elapsed_ms": total_stage_ms(&self.stage_ms),
+                                "stage_total_ms": total_stage_ms(&self.stage_ms),
                             }));
                             self.done = Some(env.clone());
                             return BatchOut::Done { result: env };

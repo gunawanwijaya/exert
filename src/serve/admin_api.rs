@@ -3,7 +3,7 @@
 use crate::bitset::{FilterExpr, TagAxisKind};
 use crate::fsa::Session;
 use crate::model::{Envelope, ExertError};
-use crate::runner::run_session_traced;
+use crate::runner::{resolve_jobs, run_session_traced};
 use crate::serve::session::SessionHub;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -56,13 +56,40 @@ impl ApiResp {
     }
 }
 
+fn bad_json_resp(ctx: &str, err: serde_json::Error) -> ApiResp {
+    let msg = err.to_string();
+    if msg.contains("unknown field") {
+        ApiResp::err(
+            400,
+            vec![
+                ExertError::new(
+                    "E_UNKNOWN_FIELD",
+                    None,
+                    format!("unknown field in {ctx} JSON: {msg}"),
+                )
+                .with_hint("remove or rename the unknown field (see /admin/openapi.json)"),
+            ],
+        )
+    } else {
+        ApiResp::err(
+            400,
+            vec![
+                ExertError::new("E_BAD_JSON", None, format!("invalid {ctx} JSON: {msg}"))
+                    .with_hint("match the request schema at /admin/openapi.json"),
+            ],
+        )
+    }
+}
+
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LoginReq {
     actor: String,
     password: String,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SaveCanonReq {
     fingerprint: String,
     #[serde(default)]
@@ -71,6 +98,7 @@ struct SaveCanonReq {
 }
 
 #[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct CheckReq {
     #[serde(default)]
     targets: Vec<String>,
@@ -83,6 +111,7 @@ struct CheckReq {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProbeReq {
     state: String,
     #[serde(default)]
@@ -92,6 +121,7 @@ struct ProbeReq {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct StepReq {
     state: String,
     event: String,
@@ -313,7 +343,7 @@ pub fn handle_admin_request(
 fn handle_login(hub: &SessionHub, body: &str) -> ApiResp {
     let req: LoginReq = match serde_json::from_str(body) {
         Ok(r) => r,
-        Err(e) => return ApiResp::err_one(400, "E_BAD_JSON", format!("invalid login JSON: {e}")),
+        Err(e) => return bad_json_resp("login", e),
     };
     let Some((cookie_val, roles)) = hub.authenticate_password(&req.actor, &req.password) else {
         return ApiResp::err_one(401, "E_INVALID_CREDENTIALS", "invalid actor or password");
@@ -397,7 +427,7 @@ fn handle_check(hub: &SessionHub, body: &str) -> ApiResp {
         match serde_json::from_str(body) {
             Ok(r) => r,
             Err(e) => {
-                return ApiResp::err_one(400, "E_BAD_JSON", format!("invalid check JSON: {e}"));
+                return bad_json_resp("check", e);
             }
         }
     };
@@ -408,7 +438,10 @@ fn handle_check(hub: &SessionHub, body: &str) -> ApiResp {
             Err(e) => return ApiResp::err(422, vec![e]),
         }
     }
-    let jobs = req.jobs.unwrap_or(1).clamp(1, 32);
+    let jobs = match resolve_jobs(req.jobs.unwrap_or(1)) {
+        Ok(j) => j,
+        Err(e) => return ApiResp::err(422, vec![e]),
+    };
     let sess = Session::check_filtered(hub.canon_snapshot(), req.targets, &filters, req.facts);
     let env = run_session_traced(sess, jobs, None, &hub.otel);
     envelope_to_resp(env)
@@ -417,7 +450,7 @@ fn handle_check(hub: &SessionHub, body: &str) -> ApiResp {
 fn handle_probe(hub: &SessionHub, actor: Option<&str>, body: &str) -> ApiResp {
     let req: ProbeReq = match serde_json::from_str(body) {
         Ok(r) => r,
-        Err(e) => return ApiResp::err_one(400, "E_BAD_JSON", format!("invalid probe JSON: {e}")),
+        Err(e) => return bad_json_resp("probe", e),
     };
     if !hub.allows_probe(actor, &req.state) {
         return ApiResp::err_one(403, "E_FORBIDDEN", format!("requires probe:{}", req.state));
@@ -430,7 +463,7 @@ fn handle_probe(hub: &SessionHub, actor: Option<&str>, body: &str) -> ApiResp {
 fn handle_step(hub: &SessionHub, actor: Option<&str>, body: &str) -> ApiResp {
     let req: StepReq = match serde_json::from_str(body) {
         Ok(r) => r,
-        Err(e) => return ApiResp::err_one(400, "E_BAD_JSON", format!("invalid step JSON: {e}")),
+        Err(e) => return bad_json_resp("step", e),
     };
     if !hub.allows_step(actor, &req.state, &req.event) {
         return ApiResp::err_one(
@@ -453,7 +486,7 @@ fn handle_step(hub: &SessionHub, actor: Option<&str>, body: &str) -> ApiResp {
 fn handle_save(hub: &SessionHub, body: &str) -> ApiResp {
     let req: SaveCanonReq = match serde_json::from_str(body) {
         Ok(r) => r,
-        Err(e) => return ApiResp::err_one(400, "E_BAD_JSON", format!("invalid save JSON: {e}")),
+        Err(e) => return bad_json_resp("save", e),
     };
     match hub.save_canon(&req.fingerprint, req.file.as_deref(), &req.content) {
         Ok(canon) => ApiResp::ok(json!({

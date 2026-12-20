@@ -27,6 +27,7 @@ pub fn from_asl(input: &str) -> Result<Vec<Record>, ExertError> {
         root: None,
         initial: Some(start_at),
         session_env: None,
+        tag_limits: Default::default(),
     });
 
     for (name, st) in states {

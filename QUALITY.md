@@ -21,36 +21,36 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | File | Line % | Region % | Funcs % | Missed Lines |
 | :--- | ---: | ---: | ---: | ---: |
 | `src/bitset.rs` | 93.26% | 92.33% | 97.44% | 23 |
-| `src/canon.rs` | 94.67% | 92.51% | 87.50% | 26 |
-| `src/conv/asl.rs` | 96.85% | 95.47% | 76.92% | 7 |
-| `src/conv/bpmn.rs` | 97.28% | 97.44% | 100.00% | 5 |
-| `src/conv/cmmn.rs` | 94.59% | 93.29% | 75.00% | 8 |
-| `src/conv/dmn.rs` | 99.31% | 99.31% | 100.00% | 1 |
-| `src/conv/gha.rs` | 96.30% | 94.48% | 78.57% | 6 |
+| `src/canon.rs` | 95.38% | 93.36% | 88.24% | 28 |
+| `src/conv/asl.rs` | 96.86% | 95.49% | 76.92% | 7 |
+| `src/conv/bpmn.rs` | 97.30% | 97.45% | 100.00% | 5 |
+| `src/conv/cmmn.rs` | 94.63% | 93.33% | 75.00% | 8 |
+| `src/conv/dmn.rs` | 99.32% | 99.31% | 100.00% | 1 |
+| `src/conv/gha.rs` | 96.32% | 94.51% | 78.57% | 6 |
 | `src/conv/mod.rs` | 96.43% | 88.30% | 75.00% | 3 |
 | `src/conv/xml.rs` | 98.21% | 98.36% | 100.00% | 1 |
-| `src/dag.rs` | 90.61% | 89.71% | 76.19% | 37 |
-| `src/fsa.rs` | 87.01% | 86.09% | 94.12% | 93 |
-| `src/main.rs` | 78.79% | 72.54% | 68.57% | 84 |
+| `src/dag.rs` | 88.75% | 88.12% | 76.19% | 45 |
+| `src/fsa.rs` | 87.43% | 86.47% | 97.06% | 90 |
+| `src/main.rs` | 81.96% | 74.78% | 68.57% | 79 |
 | `src/model.rs` | 100.00% | 100.00% | 100.00% | 0 |
 | `src/otel/mod.rs` | 92.72% | 89.58% | 90.00% | 26 |
 | `src/otel/otlp.rs` | 85.75% | 81.84% | 84.00% | 51 |
 | `src/otel/ring.rs` | 96.30% | 96.18% | 100.00% | 5 |
 | `src/query.rs` | 94.32% | 87.59% | 100.00% | 10 |
 | `src/rbac.rs` | 100.00% | 100.00% | 100.00% | 0 |
-| `src/runner.rs` | 86.51% | 85.53% | 95.00% | 39 |
-| `src/serve/admin_api.rs` | 77.52% | 76.05% | 80.49% | 107 |
+| `src/runner.rs` | 91.19% | 90.28% | 97.22% | 42 |
+| `src/serve/admin_api.rs` | 78.80% | 77.85% | 80.95% | 106 |
 | `src/serve/auth.rs` | 92.44% | 88.49% | 94.12% | 9 |
 | `src/serve/env_store.rs` | 73.54% | 73.20% | 73.91% | 68 |
 | `src/serve/http.rs` | 82.51% | 79.06% | 80.77% | 71 |
 | `src/serve/mcp_rpc.rs` | 96.68% | 94.43% | 85.00% | 10 |
-| `src/serve/mcp_tools.rs` | 89.47% | 91.32% | 73.33% | 34 |
+| `src/serve/mcp_tools.rs` | 90.15% | 91.98% | 80.00% | 33 |
 | `src/serve/mcp_upstream.rs` | 77.39% | 80.87% | 64.71% | 52 |
 | `src/serve/mod.rs` | 75.16% | 71.51% | 33.33% | 38 |
 | `src/serve/session.rs` | 87.28% | 84.00% | 88.14% | 51 |
 | `src/serve/stdio.rs` | 80.00% | 76.92% | 100.00% | 4 |
-| `src/unsafe_ffi.rs` | 88.48% | 89.55% | 100.00% | 19 |
-| **all rust files** | **88.23%** | **86.07%** | **85.15%** | **888** |
+| `src/unsafe_ffi.rs` | 69.70% | 72.73% | 50.00% | 50 |
+| **all rust files** | **88.39%** | **86.25%** | **85.46%** | **922** |
 <!-- /unit-cover-rust.md -->
 
 ## 2. Artifact Size Budgets (`bench-size.md`)
@@ -58,8 +58,8 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- bench-size.md -->
 | Artifact | Raw Size | Gzip (L9) | Budget |
 | :--- | ---: | ---: | ---: |
-| `exert` (release CLI) | **`1,329,928 B`** | `627,259 B` | `<= 2,000,000 B` |
-| `exert.wasm` (`wasm32` `ffi`) | **`382,285 B`** | `126,660 B` | `<= 450,000 B` |
+| `exert` (release CLI) | **`1,359,840 B`** | `639,144 B` | `<= 2,000,000 B` |
+| `exert.wasm` (`wasm32` `ffi`) | **`392,219 B`** | `129,800 B` | `<= 450,000 B` |
 | `admin.min.html` (`web/admin/` + `lmnop@0.6.0`) | **`260,295 B`** | `87,430 B` | `<= 262,144 B` |
 <!-- /bench-size.md -->
 
@@ -68,9 +68,9 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- bench-exert-core.md -->
 | Workload | Throughput | Elapsed | Detail |
 | :--- | ---: | ---: | :--- |
-| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `124 runs/s` | `402.15 ms` | `fp=5bcdb061` |
-| 2. Two-phase FSA step (2000 transitions) | `43,439 steps/s` | `46.04 ms` | `gates+effects=2` |
-| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `65 queries/s` | `3073.65 ms` | `SmallBitSet` |
+| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `150 runs/s` | `333.98 ms` | `fp=5bcdb061` |
+| 2. Two-phase FSA step (2000 transitions) | `41,705 steps/s` | `47.96 ms` | `gates+effects=2` |
+| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `63 queries/s` | `3152.09 ms` | `SmallBitSet` |
 <!-- /bench-exert-core.md -->
 
 ## 4. Core Unit, Fuzz & Concurrency Matrix (`unit-exert-core.md`)
@@ -102,6 +102,13 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `core_unit` | Positive | `positive_query_neighbors_and_bitset_edges` |
 | `core_unit` | Positive | `positive_otel_helpers_and_kv_decoding` |
 | `core_unit` | Negative / Guard | `negative_ffi_error_paths` |
+| `core_unit` | Positive | `runner_wall_clock_elapsed_vs_stage_total` |
+| `core_unit` | Positive | `runner_work_conserving_pool_avoids_hol_blocking` |
+| `core_unit` | Positive | `runner_traced_otel_spans_overlap_real_windows` |
+| `core_unit` | Positive | `strict_unknown_field_fails_with_hint` |
+| `core_unit` | Positive | `strict_tag_limits_validation_cases` |
+| `core_unit` | Positive | `strict_resolve_jobs_and_parse_tag_limit_arg` |
+| `core_unit` | Positive | `runner_tag_limits_cap_slow_nodes_while_fast_overlaps` |
 | `cli_unit` | Positive | `positive_cli_help_and_version` |
 | `cli_unit` | Negative / Guard | `negative_cli_flag_guards` |
 | `cli_unit` | Positive | `positive_cli_folder_meta_root_validate_and_out_file` |
@@ -111,6 +118,7 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `cli_unit` | Positive | `positive_cli_conv_stdin_to_stdout_sorted` |
 | `cli_unit` | Positive | `positive_and_negative_cli_conv_file_and_flags` |
 | `cli_unit` | Negative / Guard | `negative_cli_serve_arg_and_missing_file_guards` |
+| `cli_unit` | Positive | `strict_cli_jobs_and_tag_limit_guards` |
 | `mcp_unit` | Positive | `positive_mcp_initialize_tools_resources_completions_and_prompts` |
 | `mcp_unit` | Positive | `positive_mcp_http_roundtrip_and_api_save_csrf_guard` |
 | `mcp_unit` | Positive | `positive_and_negative_mcp_rpc_and_http_edge_branches` |
@@ -228,8 +236,13 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `exec_call_cancellable` | `fn` | `src/runner.rs` | Executes a single [`CallReq`] subprocess with optional cooperative cancellation. |
 | `exec_call` | `fn` | `src/runner.rs` | Executes a single [`CallReq`] subprocess. |
 | `run_session` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] sequentially via local subprocesses. |
-| `run_session_jobs` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] across parallel Kahn waves with up to `jobs` concurrent subprocesses. |
-| `run_session_traced` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] across parallel Kahn waves and records real `exec.node` spans & metrics into `otel`. |
+| `MAX_JOBS` | `const` | `src/runner.rs` | Maximum explicit worker threads allowed across CLI, HTTP, and MCP (`0` auto-sizes within `1..=MAX_JOBS`). |
+| `resolve_jobs` | `fn` | `src/runner.rs` | Validates and resolves `jobs` (`0` = host CPU cores capped to `MAX_JOBS`, `1..=MAX_JOBS` = explicit, `> MAX_JOBS` = error). |
+| `parse_tag_limit_arg` | `fn` | `src/runner.rs` | Parses a CLI `--limit <key>=<value>:<N>` override (`N` in `1..=MAX_JOBS`). |
+| `run_session_jobs` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] across parallel Kahn waves honoring `meta.tag_limits`. |
+| `run_session_jobs_with_limits` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] across parallel Kahn waves with runtime `tag_limits` overrides. |
+| `run_session_traced` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] across parallel Kahn waves honoring `meta.tag_limits` and emits OTel telemetry. |
+| `run_session_traced_with_limits` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] with runtime `tag_limits` overrides and records real `exec.node` spans & metrics. |
 | `OPENAPI_ADMIN_JSON` | `const` | `src/serve/admin_api.rs` | Embedded single-truth OpenAPI 3.1.0 specification for `/admin/*`. |
 | `ApiResp` | `struct` | `src/serve/admin_api.rs` | Simple HTTP response returned by Admin API handlers. |
 | `load_admin_html` | `fn` | `src/serve/admin_api.rs` | Loads `target/.cache/exert/bundle/admin.min.html` (or fallback HTML if unbuilt). |

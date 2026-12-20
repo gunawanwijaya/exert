@@ -25,6 +25,7 @@ pub fn from_cmmn(input: &str) -> Result<Vec<Record>, ExertError> {
         root: None,
         initial: Some(case_id.clone()),
         session_env: None,
+        tag_limits: Default::default(),
     });
 
     let mut sentries = Vec::new();

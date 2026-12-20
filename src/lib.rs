@@ -1,4 +1,4 @@
-//! Exert v0.6.0 — deterministic DAG rule engine, two-phase FSA orchestrator, OTLP tee, and MCP gateway.
+//! Exert v0.7.0-rc.1 — deterministic DAG rule engine, two-phase FSA orchestrator, OTLP tee, and MCP gateway.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(not(feature = "ffi"), forbid(unsafe_code))]

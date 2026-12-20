@@ -21,6 +21,7 @@ pub fn from_bpmn(input: &str) -> Result<Vec<Record>, ExertError> {
         root: None,
         initial,
         session_env: None,
+        tag_limits: Default::default(),
     });
 
     let mut task_ids = BTreeSet::new();

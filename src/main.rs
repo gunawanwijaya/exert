@@ -1,4 +1,4 @@
-//! Exert v0.6.0 CLI entrypoint (`exert`, `exert conv`, `exert serve`, `exert auth`).
+//! Exert v0.7.0-rc.1 CLI entrypoint (`exert`, `exert conv`, `exert serve`, `exert auth`).
 
 use exert::bitset::FilterExpr;
 use exert::canon::{Canon, SourceDoc};
@@ -6,9 +6,9 @@ use exert::fsa::Session;
 use exert::model::{Envelope, ExertError};
 #[cfg(feature = "otel")]
 use exert::otel::OtelHub;
-use exert::runner::run_session_jobs;
 #[cfg(feature = "otel")]
-use exert::runner::run_session_traced;
+use exert::runner::run_session_traced_with_limits;
+use exert::runner::{MAX_JOBS, parse_tag_limit_arg, resolve_jobs, run_session_jobs_with_limits};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -31,7 +31,8 @@ Options:
   -f, --file <path>      Rule .jsonl file, directory, or '-' for stdin (repeatable, default: .exert.jsonl)
   -d, --data <arg>       Facts as JSON string, .json/.jsonl file path, or '-' for stdin
   -F, --filter <expr>    Filter gates/tools by tag or meta (e.g. speed=fast, stack=rust,web, @kind=gate)
-  -j, --jobs <N>         Max concurrent subprocesses per Kahn wave (default: 1, 0 = CPU cores)
+  -j, --jobs <N>         Max concurrent subprocesses per wave (default: 1, 0 = CPU cores, max: 32)
+  --limit <k=v:N>        Cap concurrent nodes matching tag k=v (1..=32, repeatable)
   -s, --state <name>     Current FSA state (probe outgoing edges if -e omitted)
   -e, --event <name>     Event to trigger from -s (runs Phase-1 gates + Phase-2 effects)
   --dry-run              With -s and -e, evaluate Phase-1 gates only (skip Phase-2 effects)
@@ -80,7 +81,11 @@ fn emit_out(out_path: Option<&str>, text: &str) -> Result<(), String> {
 }
 
 fn emit_err(code: &str, msg: impl Into<String>, exit: u8) -> ExitCode {
-    let env = Envelope::err(vec![ExertError::new(code, None, msg)]);
+    emit_exert_err(ExertError::new(code, None, msg), exit)
+}
+
+fn emit_exert_err(err: ExertError, exit: u8) -> ExitCode {
+    let env = Envelope::err(vec![err]);
     println!("{}", serde_json::to_string(&env).unwrap_or_default());
     ExitCode::from(exit)
 }
@@ -393,17 +398,6 @@ fn run_auth_cmd(args: &[String]) -> ExitCode {
     }
 }
 
-fn resolve_jobs(raw: usize) -> usize {
-    if raw == 0 {
-        std::thread::available_parallelism()
-            .map(usize::from)
-            .unwrap_or(1)
-            .max(1)
-    } else {
-        raw
-    }
-}
-
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
@@ -430,6 +424,7 @@ fn main() -> ExitCode {
     let mut files: Vec<String> = Vec::new();
     let mut data_arg: Option<String> = None;
     let mut raw_filters: Vec<String> = Vec::new();
+    let mut raw_limits: Vec<String> = Vec::new();
     let mut jobs: usize = 1;
     let mut state: Option<String> = None;
     let mut event: Option<String> = None;
@@ -473,9 +468,34 @@ fn main() -> ExitCode {
             "-j" | "--jobs" => {
                 i += 1;
                 let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) else {
-                    return emit_err("E_CLI", "-j/--jobs requires a non-negative integer", 2);
+                    return emit_exert_err(
+                        ExertError::new(
+                            "E_JOBS",
+                            None,
+                            "-j/--jobs requires a non-negative integer",
+                        )
+                        .with_hint(format!(
+                            "pass 0 for CPU-core auto-sizing or an integer in 1..={MAX_JOBS}"
+                        )),
+                        2,
+                    );
                 };
                 jobs = v;
+            }
+            "--limit" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    return emit_exert_err(
+                        ExertError::new(
+                            "E_TAG_LIMIT",
+                            None,
+                            "--limit requires '<key>=<value>:<N>'",
+                        )
+                        .with_hint("example: --limit speed=slow:1"),
+                        2,
+                    );
+                };
+                raw_limits.push(v.clone());
             }
             "-s" | "--state" => {
                 i += 1;
@@ -562,7 +582,37 @@ fn main() -> ExitCode {
         Err(e) => return emit_err("E_DATA", e, 2),
     };
 
-    let worker_count = resolve_jobs(jobs);
+    let worker_count = match resolve_jobs(jobs) {
+        Ok(w) => w,
+        Err(e) => return emit_exert_err(e, 2),
+    };
+    let mut cli_limits: BTreeMap<String, usize> = BTreeMap::new();
+    for raw in &raw_limits {
+        match parse_tag_limit_arg(raw) {
+            Ok((k, cap)) => {
+                if let Some(prev) = cli_limits.get(&k) {
+                    return emit_exert_err(
+                        ExertError::new(
+                            "E_TAG_LIMIT",
+                            Some(k.clone()),
+                            format!("duplicate --limit for '{k}' (already set to {prev})"),
+                        )
+                        .with_hint(format!("pass '--limit {k}:<N>' only once")),
+                        2,
+                    );
+                }
+                cli_limits.insert(k, cap);
+            }
+            Err(e) => return emit_exert_err(e, 2),
+        }
+    }
+    if !cli_limits.is_empty()
+        && let Err(errs) = canon.resolve_tag_limits(&cli_limits)
+    {
+        let env = Envelope::err(errs);
+        println!("{}", serde_json::to_string(&env).unwrap_or_default());
+        return ExitCode::from(2);
+    }
 
     #[cfg(feature = "otel")]
     let otel_hub = if std::env::var("EXERT_OTEL_FILE")
@@ -594,11 +644,11 @@ fn main() -> ExitCode {
 
         #[cfg(feature = "otel")]
         let env = match &otel_hub {
-            Some(hub) => run_session_traced(sess, worker_count, None, hub),
-            None => run_session_jobs(sess, worker_count, None),
+            Some(hub) => run_session_traced_with_limits(sess, worker_count, &cli_limits, None, hub),
+            None => run_session_jobs_with_limits(sess, worker_count, &cli_limits, None),
         };
         #[cfg(not(feature = "otel"))]
-        let env = run_session_jobs(sess, worker_count, None);
+        let env = run_session_jobs_with_limits(sess, worker_count, &cli_limits, None);
 
         if !env.is_ok() {
             all_ok = false;
