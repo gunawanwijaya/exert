@@ -8,7 +8,7 @@ on:
     types: [published]
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: never
@@ -71,7 +71,7 @@ jobs:
             cp target/wasm32-unknown-unknown/release/exert.wasm dist/exert.wasm
             npm --prefix web ci
             mkdir -p target/.cache/exert/bin
-            rustc --edition 2024 -O --crate-name exert_tool .exert.rs -o target/.cache/exert/bin/tool
+            rustc --edition 2024 -O -D warnings --crate-name exert_tool .exert/main.rs -o target/.cache/exert/bin/tool
             target/.cache/exert/bin/tool ui
             cp target/.cache/exert/bundle/admin.min.html dist/admin.min.html
           fi
@@ -87,6 +87,8 @@ jobs:
     if: github.event_name == 'push'
     needs: [build]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Download artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -108,15 +110,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${{ github.ref_name }}"
+          ARGS=(--draft --generate-notes)
+          case "$TAG" in
+            *-*) ARGS+=(--prerelease) ;;
+          esac
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" /tmp/release-assets/* --repo "${{ github.repository }}" --clobber
           else
-            gh release create "$TAG" /tmp/release-assets/* --repo "${{ github.repository }}" --title "$TAG" --draft --generate-notes
+            gh release create "$TAG" /tmp/release-assets/* --repo "${{ github.repository }}" --title "$TAG" "${ARGS[@]}"
           fi
 
   publish-crate:
     name: publish exert library to crates.io (on verified release publish)
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' && !github.event.release.prerelease
     runs-on: ubuntu-latest
     steps:
       - name: Checkout release tag
@@ -130,6 +136,12 @@ jobs:
         run: |
           TAG="${{ github.event.release.tag_name }}"
           VER="${TAG#v}"
+          case "$VER" in
+            *-*)
+              echo "Pre-release tag $TAG skipped for crates.io publish."
+              exit 0
+              ;;
+          esac
           PKG_VER="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
           if [ "$VER" != "$PKG_VER" ]; then
             echo "Release tag $TAG != Cargo.toml version $PKG_VER" >&2

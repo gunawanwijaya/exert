@@ -41,7 +41,7 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: ${{ runner.os }}-exert-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'src/**', '.exert.rs') }}
+          key: ${{ runner.os }}-exert-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'src/**', '.exert/**') }}
           restore-keys: |
             ${{ runner.os }}-exert-
 
@@ -77,3 +77,66 @@ jobs:
 
       - name: Verify crates.io library package
         run: cargo publish --dry-run --locked
+
+  audit:
+    name: dependency advisories (cargo audit & npm audit)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Audit Web dependencies (incl. bundled dev deps)
+        run: npm --prefix web audit --audit-level=high
+
+      - name: Cache cargo-audit binary & advisory DB
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-audit
+            ~/.cargo/advisory-db/
+          key: ${{ runner.os }}-cargo-audit-v1
+
+      - name: Audit Rust dependencies
+        run: |
+          command -v cargo-audit >/dev/null 2>&1 || cargo install --locked cargo-audit
+          cargo audit
+
+  codeql:
+    name: codeql (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ["actions", "javascript-typescript"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Initialize CodeQL
+        if: matrix.language != 'javascript-typescript'
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+
+      - name: Initialize CodeQL (JavaScript / TypeScript)
+        if: matrix.language == 'javascript-typescript'
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: "/language:${{ matrix.language }}"

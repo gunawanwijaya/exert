@@ -2,13 +2,14 @@
 .PHONY: build test cov check sync size actions ui serve clean purge
 
 TOOL        := target/.cache/exert/bin/tool
+TOOL_SRCS   := $(sort $(wildcard .exert/*.rs))
 SHELL       := /usr/bin/env bash
 .SHELLFLAGS := -eu -o pipefail -c
 JQ          := $(shell command -v jq >/dev/null 2>&1 && echo "jq -c ." || echo "cat")
 
-$(TOOL): .exert.rs
+$(TOOL): $(TOOL_SRCS)
 	@mkdir -p $(dir $(TOOL))
-	@rustc --edition 2024 -O --crate-name exert_tool .exert.rs -o $(TOOL)
+	@rustc --edition 2024 -O -D warnings --crate-name exert_tool .exert/main.rs -o $(TOOL)
 
 build: $(TOOL)
 	@$(TOOL) build
