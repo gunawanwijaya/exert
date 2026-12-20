@@ -1633,3 +1633,128 @@ fn runner_tag_limits_cap_slow_nodes_while_fast_overlaps() {
         "fast gate must overlap slow gate: elapsed={elapsed} stage_total={stage_total}"
     );
 }
+
+#[cfg(all(feature = "cmd", feature = "otel"))]
+#[test]
+fn runner_continuous_dispatch_and_live_otel_observer() {
+    let raw = r#"
+{"kind":"gate","id":"a","cmd":["sh","-c","sleep 0.15 && printf '{\"data\":true}'"]}
+{"kind":"gate","id":"b","needs":["a"],"cmd":["sh","-c","sleep 0.15 && printf '{\"data\":true}'"]}
+{"kind":"gate","id":"x","cmd":["sh","-c","sleep 0.55 && printf '{\"data\":true}'"]}
+"#;
+    let canon = exert::canon::Canon::parse_sources(&[exert::canon::SourceDoc {
+        name: "cont.jsonl",
+        root: ".",
+        content: raw,
+    }])
+    .expect("valid canon");
+    let sess = exert::fsa::Session::check(
+        canon,
+        vec!["a".into(), "b".into(), "x".into()],
+        std::collections::BTreeMap::new(),
+    );
+    let otel = exert::otel::OtelHub::local(64, None);
+    let mut events: Vec<String> = Vec::new();
+    let mut mid_run_span_seen = false;
+    let mut obs = |ev: exert::runner::RunEvent| match ev {
+        exert::runner::RunEvent::RunStart { total, .. } => {
+            assert_eq!(total, Some(3));
+            events.push("start".to_string());
+        }
+        exert::runner::RunEvent::NodeDone {
+            id, done, total, ..
+        } => {
+            assert_eq!(total, Some(3));
+            let snap = otel.snapshot_json(16);
+            let spans = snap["spans"].as_array().expect("spans");
+            if id == "a"
+                && spans.iter().any(|s| s["name"] == "exec.node.a")
+                && !spans.iter().any(|s| s["name"] == "exec.node.x")
+            {
+                mid_run_span_seen = true;
+            }
+            events.push(format!("done:{id}:{done}"));
+        }
+        exert::runner::RunEvent::RunDone { ok, done, .. } => {
+            assert!(ok);
+            assert_eq!(done, 3);
+            events.push("end".to_string());
+        }
+        _ => {}
+    };
+    let env = exert::runner::run_session_traced_observed(
+        sess,
+        2,
+        &std::collections::BTreeMap::new(),
+        None,
+        &otel,
+        Some(&mut obs),
+    );
+    let exert::model::Envelope::Data { data } = env else {
+        panic!("expected ok envelope, got {env:?}");
+    };
+    let elapsed = data["elapsed_ms"].as_u64().expect("elapsed_ms");
+    assert!(
+        elapsed < 650,
+        "continuous dispatch must launch b before x finishes (wave barrier ~700ms): elapsed={elapsed}"
+    );
+    assert!(
+        mid_run_span_seen,
+        "span exec.node.a must emit before exec.node.x finishes"
+    );
+    assert_eq!(events.first().map(String::as_str), Some("start"));
+    assert_eq!(events.last().map(String::as_str), Some("end"));
+    assert!(events.iter().any(|e| e == "done:a:1"));
+}
+
+#[test]
+fn fsa_next_ready_calls_orders_errors_deterministically() {
+    let raw = r#"
+{"kind":"gate","id":"g1","op":"fail_1"}
+{"kind":"gate","id":"g2","needs":["g1"],"op":"skip_2"}
+{"kind":"gate","id":"g3","op":"fail_3"}
+"#;
+    let canon = exert::canon::Canon::parse_sources(&[exert::canon::SourceDoc {
+        name: "det.jsonl",
+        root: ".",
+        content: raw,
+    }])
+    .expect("valid canon");
+    let mut sess = exert::fsa::Session::check(
+        canon,
+        vec!["g1".into(), "g2".into(), "g3".into()],
+        std::collections::BTreeMap::new(),
+    );
+    assert_eq!(sess.check_total_nodes(), Some(3));
+    let exert::model::BatchOut::Calls { calls } = sess.next_ready_calls() else {
+        panic!("expected calls");
+    };
+    let ids: Vec<&str> = calls.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, vec!["g1", "g3"]);
+    sess.resume(
+        "g3",
+        exert::model::Envelope::err(vec![exert::model::ExertError::new(
+            "E_FAIL",
+            Some("g3".into()),
+            "boom 3",
+        )]),
+    )
+    .unwrap();
+    sess.resume(
+        "g1",
+        exert::model::Envelope::err(vec![exert::model::ExertError::new(
+            "E_FAIL",
+            Some("g1".into()),
+            "boom 1",
+        )]),
+    )
+    .unwrap();
+    let exert::model::BatchOut::Done { result } = sess.next_ready_calls() else {
+        panic!("expected done");
+    };
+    let exert::model::Envelope::Errors { errors } = result else {
+        panic!("expected errors");
+    };
+    let err_ids: Vec<Option<&str>> = errors.iter().map(|e| e.id.as_deref()).collect();
+    assert_eq!(err_ids, vec![Some("g1"), Some("g3")]);
+}

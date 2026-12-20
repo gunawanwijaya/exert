@@ -6,7 +6,9 @@ use crate::fsa::Session;
 use crate::model::{Envelope, ExertError};
 use crate::otel::{KeyValue, MetricKind, MetricValue, SpanKind, StatusCode, now_ns};
 use crate::query::{QueryOpts, query_canon};
-use crate::runner::{MAX_JOBS, resolve_jobs, run_session_traced};
+use crate::runner::{
+    MAX_JOBS, RunEvent, format_active_nodes, resolve_jobs, run_session_traced_observed,
+};
 use crate::serve::session::SessionHub;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -171,7 +173,108 @@ fn err_result(code: &str, id: Option<String>, msg: impl Into<String>) -> Value {
     wrap_envelope(Envelope::err(vec![ExertError::new(code, id, msg)]))
 }
 
-/// Executes an MCP `tools/call` invocation with RBAC fencing, OTel tracing, and optional progress notifications.
+fn run_traced_with_progress(
+    hub: &SessionHub,
+    sess: Session,
+    jobs: usize,
+    progress_token: Option<&Value>,
+    cancel: Option<&AtomicBool>,
+    emit: &mut dyn FnMut(Value),
+) -> Value {
+    let empty_limits = BTreeMap::new();
+    let mut on_event = |ev: RunEvent| {
+        let Some(tok) = progress_token else { return };
+        match ev {
+            RunEvent::RunStart { total, .. } => {
+                let mut params = json!({
+                    "progressToken": tok,
+                    "progress": 0,
+                    "message": "starting"
+                });
+                if let Some(t) = total
+                    && let Some(obj) = params.as_object_mut()
+                {
+                    obj.insert("total".to_string(), json!(t));
+                }
+                emit(json!({
+                    "jsonrpc": "2.0",
+                    "method": "notifications/progress",
+                    "params": params
+                }));
+            }
+            RunEvent::NodeDone {
+                id,
+                ok,
+                elapsed_ms,
+                done,
+                total,
+                active,
+                ..
+            } => {
+                let status = if ok { "ok" } else { "err" };
+                let msg = if active.is_empty() {
+                    format!("{status} {id} ({elapsed_ms}ms)")
+                } else {
+                    format!(
+                        "{status} {id} ({elapsed_ms}ms); running: {}",
+                        format_active_nodes(&active)
+                    )
+                };
+                let mut params = json!({
+                    "progressToken": tok,
+                    "progress": done,
+                    "message": msg
+                });
+                if let Some(t) = total
+                    && let Some(obj) = params.as_object_mut()
+                {
+                    obj.insert("total".to_string(), json!(t));
+                }
+                emit(json!({
+                    "jsonrpc": "2.0",
+                    "method": "notifications/progress",
+                    "params": params
+                }));
+            }
+            RunEvent::Heartbeat {
+                elapsed_ms,
+                done,
+                total,
+                active,
+                waiting,
+            } => {
+                emit(json!({
+                    "jsonrpc": "2.0",
+                    "method": "notifications/message",
+                    "params": {
+                        "level": "info",
+                        "logger": "exert.runner",
+                        "data": {
+                            "event": "heartbeat",
+                            "elapsed_ms": elapsed_ms,
+                            "done": done,
+                            "total": total,
+                            "waiting": waiting,
+                            "active": format_active_nodes(&active)
+                        }
+                    }
+                }));
+            }
+            RunEvent::NodeStart { .. } | RunEvent::RunDone { .. } => {}
+        }
+    };
+    let obs = progress_token.map(|_| &mut on_event as &mut dyn FnMut(RunEvent));
+    wrap_envelope(run_session_traced_observed(
+        sess,
+        jobs,
+        &empty_limits,
+        cancel,
+        &hub.otel,
+        obs,
+    ))
+}
+
+/// Executes an MCP `tools/call` invocation, collecting notifications into the returned `Vec`.
 pub fn call_tool_for_actor(
     hub: &SessionHub,
     actor: Option<&str>,
@@ -180,16 +283,25 @@ pub fn call_tool_for_actor(
     progress_token: Option<&Value>,
     cancel: Option<&AtomicBool>,
 ) -> (Value, Vec<Value>) {
-    let start_ns = now_ns();
     let mut notifications = Vec::new();
+    let res =
+        call_tool_for_actor_stream(hub, actor, name, args, progress_token, cancel, &mut |n| {
+            notifications.push(n)
+        });
+    (res, notifications)
+}
 
-    if let Some(tok) = progress_token {
-        notifications.push(json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/progress",
-            "params": { "progressToken": tok, "progress": 0, "total": 1 }
-        }));
-    }
+/// Executes an MCP `tools/call` invocation, streaming progress and heartbeat notifications live to `emit`.
+pub fn call_tool_for_actor_stream(
+    hub: &SessionHub,
+    actor: Option<&str>,
+    name: &str,
+    args: &Value,
+    progress_token: Option<&Value>,
+    cancel: Option<&AtomicBool>,
+    emit: &mut dyn FnMut(Value),
+) -> Value {
+    let start_ns = now_ns();
 
     if !hub.allows_tool(actor, name) {
         let res = err_result(
@@ -198,7 +310,17 @@ pub fn call_tool_for_actor(
             format!("actor is not permitted to invoke tool '{name}'"),
         );
         record_tool_telemetry(hub, name, start_ns, false);
-        return (res, notifications);
+        return res;
+    }
+
+    if !matches!(name, "exert_check" | "exert_probe" | "exert_step")
+        && let Some(tok) = progress_token
+    {
+        emit(json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/progress",
+            "params": { "progressToken": tok, "progress": 0, "total": 1 }
+        }));
     }
 
     let result = match name {
@@ -240,7 +362,7 @@ pub fn call_tool_for_actor(
                         let facts = extract_facts(args);
                         let sess =
                             Session::check_filtered(hub.canon_snapshot(), targets, &filters, facts);
-                        wrap_envelope(run_session_traced(sess, jobs, cancel, &hub.otel))
+                        run_traced_with_progress(hub, sess, jobs, progress_token, cancel, emit)
                     }
                     Err(e) => wrap_envelope(Envelope::err(vec![e])),
                 }
@@ -248,10 +370,7 @@ pub fn call_tool_for_actor(
         }
         "exert_probe" => {
             let Some(state) = args.get("state").and_then(Value::as_str) else {
-                return (
-                    err_result("E_BAD_ARGS", None, "exert_probe requires string 'state'"),
-                    notifications,
-                );
+                return err_result("E_BAD_ARGS", None, "exert_probe requires string 'state'");
             };
             if !hub.allows_probe(actor, state) {
                 err_result(
@@ -263,21 +382,15 @@ pub fn call_tool_for_actor(
                 let event = args.get("event").and_then(Value::as_str).map(String::from);
                 let facts = extract_facts(args);
                 let sess = Session::probe(hub.canon_snapshot(), state.to_string(), event, facts);
-                wrap_envelope(run_session_traced(sess, 1, cancel, &hub.otel))
+                run_traced_with_progress(hub, sess, 1, progress_token, cancel, emit)
             }
         }
         "exert_step" => {
             let Some(state) = args.get("state").and_then(Value::as_str) else {
-                return (
-                    err_result("E_BAD_ARGS", None, "exert_step requires string 'state'"),
-                    notifications,
-                );
+                return err_result("E_BAD_ARGS", None, "exert_step requires string 'state'");
             };
             let Some(event) = args.get("event").and_then(Value::as_str) else {
-                return (
-                    err_result("E_BAD_ARGS", None, "exert_step requires string 'event'"),
-                    notifications,
-                );
+                return err_result("E_BAD_ARGS", None, "exert_step requires string 'event'");
             };
             if !hub.allows_step(actor, state, event) {
                 err_result(
@@ -298,7 +411,7 @@ pub fn call_tool_for_actor(
                     facts,
                     dry_run,
                 );
-                wrap_envelope(run_session_traced(sess, 1, cancel, &hub.otel))
+                run_traced_with_progress(hub, sess, 1, progress_token, cancel, emit)
             }
         }
         "exert_query" => {
@@ -381,7 +494,7 @@ pub fn call_tool_for_actor(
             if canon.execs.contains_key(other) {
                 let facts = extract_facts(args);
                 let sess = Session::check(canon, vec![other.to_string()], facts);
-                wrap_envelope(run_session_traced(sess, 1, cancel, &hub.otel))
+                run_traced_with_progress(hub, sess, 1, None, cancel, emit)
             } else if let Some(up_res) = hub.try_call_upstream(other, args) {
                 match up_res {
                     Ok(v) => v,
@@ -397,8 +510,10 @@ pub fn call_tool_for_actor(
         }
     };
 
-    if let Some(tok) = progress_token {
-        notifications.push(json!({
+    if !matches!(name, "exert_check" | "exert_probe" | "exert_step")
+        && let Some(tok) = progress_token
+    {
+        emit(json!({
             "jsonrpc": "2.0",
             "method": "notifications/progress",
             "params": { "progressToken": tok, "progress": 1, "total": 1 }
@@ -411,7 +526,7 @@ pub fn call_tool_for_actor(
         .unwrap_or(false);
     record_tool_telemetry(hub, name, start_ns, ok);
 
-    (result, notifications)
+    result
 }
 
 fn record_tool_telemetry(hub: &SessionHub, name: &str, start_ns: u64, ok: bool) {

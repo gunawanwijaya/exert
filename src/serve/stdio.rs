@@ -1,6 +1,6 @@
 //! Newline-delimited JSON-RPC stdio transport for `exert serve --stdio`.
 
-use crate::serve::mcp_rpc::dispatch_rpc;
+use crate::serve::mcp_rpc::dispatch_rpc_stream;
 use crate::serve::session::SessionHub;
 use serde_json::Value;
 use std::io::{self, BufRead, Write};
@@ -21,7 +21,10 @@ pub fn serve_stdio_loop(hub: &SessionHub) {
         let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
-        let outcome = dispatch_rpc(hub, "stdio", &msg);
+        let outcome = dispatch_rpc_stream(hub, "stdio", None, &msg, &mut |notif| {
+            let _ = writeln!(stdout, "{notif}");
+            let _ = stdout.flush();
+        });
         for notif in outcome.notifications {
             let _ = writeln!(stdout, "{notif}");
         }

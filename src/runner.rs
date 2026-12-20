@@ -1,15 +1,17 @@
-//! Subprocess runner with parallel Kahn wave execution (`-j`), ANSI stripping, cancellation, and OTel tracing.
+//! Subprocess runner with continuous `Check` ready-queue dispatch, tag limits, live observers, and OTel tracing.
 
 use crate::fsa::Session;
 use crate::model::{BatchOut, CallReq, Envelope, ExertError, Handler};
 #[cfg(feature = "otel")]
-use crate::otel::{KeyValue, MetricKind, MetricValue, OtelHub, SpanKind, StatusCode, now_ns};
+use crate::otel::{
+    KeyValue, MetricKind, MetricValue, OtelHub, SeverityNumber, SpanKind, StatusCode, now_ns,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -396,46 +398,164 @@ fn build_call_limits(
         .collect()
 }
 
-/// Drives a Sans-I/O [`Session`] across parallel Kahn waves honoring `meta.tag_limits`.
-pub fn run_session_jobs(sess: Session, jobs: usize, cancel: Option<&AtomicBool>) -> Envelope {
-    run_session_jobs_with_limits(sess, jobs, &BTreeMap::new(), cancel)
+/// Active running node snapshot emitted in lifecycle and heartbeat events.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveNode {
+    /// Executable node ID currently running.
+    pub id: String,
+    /// Wall-clock duration elapsed for this node in milliseconds.
+    pub elapsed_ms: u64,
 }
 
-/// Drives a Sans-I/O [`Session`] across parallel Kahn waves with runtime `tag_limits` overrides.
-pub fn run_session_jobs_with_limits(
-    mut sess: Session,
+/// Real-time lifecycle event emitted by [`run_session_observed`] and [`run_session_traced_observed`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunEvent {
+    /// Emitted before dispatching any calls.
+    RunStart {
+        /// Total executable nodes in `Check` mode (`None` for `Probe`/`Step`).
+        total: Option<usize>,
+        /// Maximum concurrent worker threads.
+        max_workers: usize,
+    },
+    /// Emitted when a worker begins executing a node.
+    NodeStart {
+        /// Executable node ID.
+        id: String,
+        /// Count of completed node calls so far.
+        done: usize,
+        /// Total planned nodes in `Check` mode (`None` for `Probe`/`Step`).
+        total: Option<usize>,
+        /// Currently active nodes ordered by ID.
+        active: Vec<ActiveNode>,
+    },
+    /// Emitted immediately when a node finishes (before waiting for other nodes).
+    NodeDone {
+        /// Executable node ID.
+        id: String,
+        /// True if the node returned `{ "data": ... }`.
+        ok: bool,
+        /// Node execution wall time in milliseconds.
+        elapsed_ms: u64,
+        /// Count of completed node calls including this one.
+        done: usize,
+        /// Total planned nodes in `Check` mode (`None` for `Probe`/`Step`).
+        total: Option<usize>,
+        /// Remaining active nodes ordered by ID.
+        active: Vec<ActiveNode>,
+        /// First error code when `ok == false`.
+        error_code: Option<String>,
+    },
+    /// Emitted periodically while nodes remain in flight beyond the quiet threshold.
+    Heartbeat {
+        /// Total run elapsed wall time in milliseconds.
+        elapsed_ms: u64,
+        /// Count of completed node calls so far.
+        done: usize,
+        /// Total planned nodes in `Check` mode (`None` for `Probe`/`Step`).
+        total: Option<usize>,
+        /// Currently active nodes ordered by ID.
+        active: Vec<ActiveNode>,
+        /// Number of ready calls waiting on `max_workers` or `tag_limits`.
+        waiting: usize,
+    },
+    /// Emitted once right before returning the final envelope.
+    RunDone {
+        /// True if the run envelope is `{ "data": ... }`.
+        ok: bool,
+        /// Total run elapsed wall time in milliseconds.
+        elapsed_ms: u64,
+        /// Count of completed node calls.
+        done: usize,
+        /// Total planned nodes in `Check` mode (`None` for `Probe`/`Step`).
+        total: Option<usize>,
+    },
+}
+
+/// Formats active nodes as a compact comma-separated status string (`x04.fuzz 12.0s, x04.cov 3.1s`).
+pub fn format_active_nodes(active: &[ActiveNode]) -> String {
+    active
+        .iter()
+        .map(|n| format!("{} {:.1}s", n.id, n.elapsed_ms as f64 / 1000.0))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+const QUIET_THRESHOLD: Duration = Duration::from_millis(500);
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
+const RECV_POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+fn active_snapshot(in_flight: &BTreeMap<String, Instant>) -> Vec<ActiveNode> {
+    in_flight
+        .iter()
+        .map(|(id, started)| ActiveNode {
+            id: id.clone(),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        })
+        .collect()
+}
+
+#[cfg(feature = "otel")]
+fn emit_node_telemetry(otel: &OtelHub, outcome: &CallOutcome) {
+    let ok = outcome.env.is_ok();
+    let status_msg = match &outcome.env {
+        Envelope::Data { .. } => String::new(),
+        Envelope::Errors { errors } => errors
+            .first()
+            .map(|e| format!("{}: {}", e.code, e.msg.join("; ")))
+            .unwrap_or_default(),
+    };
+    let attrs = vec![
+        KeyValue::str("exert.node_id", outcome.id.clone()),
+        KeyValue::bool("exert.ok", ok),
+        KeyValue::int("exert.elapsed_ms", outcome.elapsed_ms as i64),
+    ];
+    otel.emit_span(
+        format!("exec.node.{}", outcome.id),
+        SpanKind::Internal,
+        (outcome.start_ns, outcome.end_ns),
+        (
+            if ok {
+                StatusCode::Ok
+            } else {
+                StatusCode::Error
+            },
+            &status_msg,
+        ),
+        attrs.clone(),
+    );
+    otel.emit_metric(
+        "exert.node.duration_ms",
+        "ms",
+        MetricKind::Gauge,
+        MetricValue::Double(outcome.elapsed_ms as f64),
+        attrs,
+    );
+}
+
+/// Drives a Sans-I/O [`Session`] honoring `meta.tag_limits`.
+pub fn run_session_jobs(sess: Session, jobs: usize, cancel: Option<&AtomicBool>) -> Envelope {
+    run_session_observed(sess, jobs, &BTreeMap::new(), cancel, None)
+}
+
+/// Drives a Sans-I/O [`Session`] with continuous `Check` dispatch, `tag_limits`, and a live [`RunEvent`] observer.
+pub fn run_session_observed(
+    sess: Session,
     jobs: usize,
     overrides: &BTreeMap<String, usize>,
     cancel: Option<&AtomicBool>,
+    observer: Option<&mut dyn FnMut(RunEvent)>,
 ) -> Envelope {
-    let max_workers = jobs.max(1);
-    let resolved_limits = match prepare_limits(&sess, overrides) {
-        Ok(l) => l,
-        Err(errs) => return Envelope::err(errs),
-    };
-    let wall_t0 = Instant::now();
-    loop {
-        match sess.next_ready_batch() {
-            BatchOut::Calls { calls } => {
-                let call_limits = build_call_limits(&sess, &calls, &resolved_limits);
-                let outcomes =
-                    execute_wave(&calls, max_workers, &resolved_limits, &call_limits, cancel);
-                for outcome in outcomes {
-                    if let Err(e) =
-                        sess.resume_timed(&outcome.id, outcome.env, Some(outcome.elapsed_ms))
-                    {
-                        return Envelope::err(vec![e]);
-                    }
-                }
-            }
-            BatchOut::Done { result } => {
-                return stamp_elapsed_ms(result, wall_t0.elapsed().as_millis() as u64);
-            }
-        }
+    #[cfg(feature = "otel")]
+    {
+        run_session_inner(sess, jobs, overrides, cancel, None, observer)
+    }
+    #[cfg(not(feature = "otel"))]
+    {
+        run_session_inner(sess, jobs, overrides, cancel, observer)
     }
 }
 
-/// Drives a Sans-I/O [`Session`] across parallel Kahn waves honoring `meta.tag_limits` and emits OTel telemetry.
+/// Drives a Sans-I/O [`Session`] honoring `meta.tag_limits` and emits live per-node OTel telemetry.
 #[cfg(feature = "otel")]
 pub fn run_session_traced(
     sess: Session,
@@ -443,175 +563,215 @@ pub fn run_session_traced(
     cancel: Option<&AtomicBool>,
     otel: &OtelHub,
 ) -> Envelope {
-    run_session_traced_with_limits(sess, jobs, &BTreeMap::new(), cancel, otel)
+    run_session_traced_observed(sess, jobs, &BTreeMap::new(), cancel, otel, None)
 }
 
-/// Drives a Sans-I/O [`Session`] with runtime `tag_limits` overrides and records real `exec.node` spans & metrics.
+/// Drives a Sans-I/O [`Session`] with continuous `Check` dispatch, `tag_limits`, live OTel emission, and a [`RunEvent`] observer.
 #[cfg(feature = "otel")]
-pub fn run_session_traced_with_limits(
-    mut sess: Session,
+pub fn run_session_traced_observed(
+    sess: Session,
     jobs: usize,
     overrides: &BTreeMap<String, usize>,
     cancel: Option<&AtomicBool>,
     otel: &OtelHub,
+    observer: Option<&mut dyn FnMut(RunEvent)>,
+) -> Envelope {
+    run_session_inner(sess, jobs, overrides, cancel, Some(otel), observer)
+}
+
+fn run_session_inner(
+    mut sess: Session,
+    jobs: usize,
+    overrides: &BTreeMap<String, usize>,
+    cancel: Option<&AtomicBool>,
+    #[cfg(feature = "otel")] otel: Option<&OtelHub>,
+    mut observer: Option<&mut dyn FnMut(RunEvent)>,
 ) -> Envelope {
     let max_workers = jobs.max(1);
     let resolved_limits = match prepare_limits(&sess, overrides) {
         Ok(l) => l,
         Err(errs) => return Envelope::err(errs),
     };
+    let total_count = sess.check_total_nodes();
     let wall_t0 = Instant::now();
-    loop {
-        match sess.next_ready_batch() {
-            BatchOut::Calls { calls } => {
-                let call_limits = build_call_limits(&sess, &calls, &resolved_limits);
-                let outcomes =
-                    execute_wave(&calls, max_workers, &resolved_limits, &call_limits, cancel);
-                for outcome in outcomes {
-                    let ok = outcome.env.is_ok();
-                    let status_msg = match &outcome.env {
-                        Envelope::Data { .. } => String::new(),
-                        Envelope::Errors { errors } => errors
-                            .first()
-                            .map(|e| format!("{}: {}", e.code, e.msg.join("; ")))
-                            .unwrap_or_default(),
+    let mut last_heartbeat = wall_t0;
+    let mut done_count = 0usize;
+    let mut ready: Vec<(CallReq, Vec<usize>)> = Vec::new();
+    let mut in_flight: BTreeMap<String, Instant> = BTreeMap::new();
+    let mut active_counts = vec![0usize; resolved_limits.len()];
+
+    if let Some(obs) = observer.as_mut() {
+        (**obs)(RunEvent::RunStart {
+            total: total_count,
+            max_workers,
+        });
+    }
+
+    let final_env = thread::scope(|scope| {
+        enum WorkerMsg {
+            Done(Vec<usize>, CallOutcome),
+            Panicked(Vec<usize>, String),
+        }
+        let (tx, rx) = mpsc::channel::<WorkerMsg>();
+        loop {
+            match sess.next_ready_calls() {
+                BatchOut::Calls { calls } => {
+                    if !calls.is_empty() {
+                        let lims = build_call_limits(&sess, &calls, &resolved_limits);
+                        if lims.is_empty() {
+                            ready.extend(calls.into_iter().map(|c| (c, Vec::new())));
+                        } else {
+                            ready.extend(calls.into_iter().zip(lims));
+                        }
+                    }
+                }
+                BatchOut::Done { result } => break result,
+            }
+
+            let mut idx = 0usize;
+            while in_flight.len() < max_workers && idx < ready.len() {
+                let can_run = ready[idx]
+                    .1
+                    .iter()
+                    .all(|&lim_idx| active_counts[lim_idx] < resolved_limits[lim_idx].1);
+                if !can_run {
+                    idx += 1;
+                    continue;
+                }
+                let (call, lim_indices) = ready.remove(idx);
+                for &lim_idx in &lim_indices {
+                    active_counts[lim_idx] += 1;
+                }
+                let id = call.id.clone();
+                in_flight.insert(id.clone(), Instant::now());
+                if let Some(obs) = observer.as_mut() {
+                    (**obs)(RunEvent::NodeStart {
+                        id,
+                        done: done_count,
+                        total: total_count,
+                        active: active_snapshot(&in_flight),
+                    });
+                }
+                let tx_w = tx.clone();
+                scope.spawn(move || {
+                    let node_id = call.id.clone();
+                    let msg = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        exec_timed(&call, cancel)
+                    })) {
+                        Ok(outcome) => WorkerMsg::Done(lim_indices, outcome),
+                        Err(_) => WorkerMsg::Panicked(lim_indices, node_id),
                     };
-                    let attrs = vec![
-                        KeyValue::str("exert.node_id", outcome.id.clone()),
-                        KeyValue::bool("exert.ok", ok),
-                        KeyValue::int("exert.elapsed_ms", outcome.elapsed_ms as i64),
-                    ];
-                    otel.emit_span(
-                        format!("exec.node.{}", outcome.id),
-                        SpanKind::Internal,
-                        (outcome.start_ns, outcome.end_ns),
-                        (
-                            if ok {
-                                StatusCode::Ok
-                            } else {
-                                StatusCode::Error
-                            },
-                            &status_msg,
-                        ),
-                        attrs.clone(),
-                    );
-                    otel.emit_metric(
-                        "exert.node.duration_ms",
-                        "ms",
-                        MetricKind::Gauge,
-                        MetricValue::Double(outcome.elapsed_ms as f64),
-                        attrs,
-                    );
-                    if let Err(e) =
-                        sess.resume_timed(&outcome.id, outcome.env, Some(outcome.elapsed_ms))
-                    {
-                        return Envelope::err(vec![e]);
+                    let _ = tx_w.send(msg);
+                });
+            }
+
+            if in_flight.is_empty() {
+                break Envelope::err(vec![ExertError::new(
+                    "E_SCHEDULER_STALL",
+                    None,
+                    "ready calls remain queued with zero active workers",
+                )]);
+            }
+
+            loop {
+                match rx.recv_timeout(RECV_POLL_INTERVAL) {
+                    Ok(WorkerMsg::Panicked(lim_indices, id)) => {
+                        in_flight.remove(&id);
+                        for lim_idx in lim_indices {
+                            active_counts[lim_idx] = active_counts[lim_idx].saturating_sub(1);
+                        }
+                        done_count += 1;
+                        return Envelope::err(vec![ExertError::new(
+                            "E_WORKER_PANIC",
+                            Some(id.clone()),
+                            format!("worker panicked while executing '{id}'"),
+                        )]);
+                    }
+                    Ok(WorkerMsg::Done(lim_indices, outcome)) => {
+                        in_flight.remove(&outcome.id);
+                        for lim_idx in lim_indices {
+                            active_counts[lim_idx] = active_counts[lim_idx].saturating_sub(1);
+                        }
+                        done_count += 1;
+                        #[cfg(feature = "otel")]
+                        if let Some(hub) = otel {
+                            emit_node_telemetry(hub, &outcome);
+                        }
+                        let ok = outcome.env.is_ok();
+                        let error_code = match &outcome.env {
+                            Envelope::Data { .. } => None,
+                            Envelope::Errors { errors } => errors.first().map(|e| e.code.clone()),
+                        };
+                        if let Some(obs) = observer.as_mut() {
+                            (**obs)(RunEvent::NodeDone {
+                                id: outcome.id.clone(),
+                                ok,
+                                elapsed_ms: outcome.elapsed_ms,
+                                done: done_count,
+                                total: total_count,
+                                active: active_snapshot(&in_flight),
+                                error_code,
+                            });
+                        }
+                        if let Err(e) =
+                            sess.resume_timed(&outcome.id, outcome.env, Some(outcome.elapsed_ms))
+                        {
+                            return Envelope::err(vec![e]);
+                        }
+                        last_heartbeat = Instant::now();
+                        break;
+                    }
+                    Err(RecvTimeoutError::Timeout) => {
+                        if wall_t0.elapsed() >= QUIET_THRESHOLD
+                            && last_heartbeat.elapsed() >= HEARTBEAT_INTERVAL
+                        {
+                            let active = active_snapshot(&in_flight);
+                            let elapsed_ms = wall_t0.elapsed().as_millis() as u64;
+                            #[cfg(feature = "otel")]
+                            if let Some(hub) = otel {
+                                let summary = format_active_nodes(&active);
+                                hub.emit_log(
+                                    SeverityNumber::Info,
+                                    format!("running: {summary}"),
+                                    vec![
+                                        KeyValue::int("exert.elapsed_ms", elapsed_ms as i64),
+                                        KeyValue::int("exert.done", done_count as i64),
+                                        KeyValue::int("exert.waiting", ready.len() as i64),
+                                    ],
+                                );
+                            }
+                            if let Some(obs) = observer.as_mut() {
+                                (**obs)(RunEvent::Heartbeat {
+                                    elapsed_ms,
+                                    done: done_count,
+                                    total: total_count,
+                                    active,
+                                    waiting: ready.len(),
+                                });
+                            }
+                            last_heartbeat = Instant::now();
+                        }
+                    }
+                    Err(RecvTimeoutError::Disconnected) => {
+                        return Envelope::err(vec![ExertError::new(
+                            "E_WORKER_PANIC",
+                            None,
+                            "worker channel disconnected before run completed",
+                        )]);
                     }
                 }
             }
-            BatchOut::Done { result } => {
-                return stamp_elapsed_ms(result, wall_t0.elapsed().as_millis() as u64);
-            }
         }
-    }
-}
+    });
 
-struct LimitedState {
-    pending: Vec<usize>,
-    active_counts: Vec<usize>,
-}
-
-fn execute_wave(
-    calls: &[CallReq],
-    max_workers: usize,
-    resolved_limits: &[(usize, usize)],
-    call_limits: &[Vec<usize>],
-    cancel: Option<&AtomicBool>,
-) -> Vec<CallOutcome> {
-    if max_workers <= 1 || calls.len() <= 1 {
-        return calls.iter().map(|c| exec_timed(c, cancel)).collect();
-    }
-
-    let workers = max_workers.min(calls.len());
-    let mut indexed: Vec<(usize, CallOutcome)> = if resolved_limits.is_empty() {
-        let next = AtomicUsize::new(0);
-        thread::scope(|scope| {
-            let handles: Vec<_> = (0..workers)
-                .map(|_| {
-                    scope.spawn(|| {
-                        let mut local = Vec::new();
-                        loop {
-                            let idx = next.fetch_add(1, Ordering::Relaxed);
-                            if idx >= calls.len() {
-                                break;
-                            }
-                            local.push((idx, exec_timed(&calls[idx], cancel)));
-                        }
-                        local
-                    })
-                })
-                .collect();
-            let mut all = Vec::with_capacity(calls.len());
-            for h in handles {
-                all.extend(h.join().expect("wave worker thread panicked"));
-            }
-            all
-        })
-    } else {
-        let state = Mutex::new(LimitedState {
-            pending: (0..calls.len()).collect(),
-            active_counts: vec![0; resolved_limits.len()],
+    let wall_ms = wall_t0.elapsed().as_millis() as u64;
+    if let Some(obs) = observer.as_mut() {
+        (**obs)(RunEvent::RunDone {
+            ok: final_env.is_ok(),
+            elapsed_ms: wall_ms,
+            done: done_count,
+            total: total_count,
         });
-        let cvar = Condvar::new();
-        thread::scope(|scope| {
-            let handles: Vec<_> = (0..workers)
-                .map(|_| {
-                    scope.spawn(|| {
-                        let mut local = Vec::new();
-                        loop {
-                            let pick = {
-                                let mut st = state.lock().expect("wave scheduler lock");
-                                loop {
-                                    if let Some(pos) = st.pending.iter().position(|&idx| {
-                                        call_limits[idx].iter().all(|&lim_idx| {
-                                            st.active_counts[lim_idx] < resolved_limits[lim_idx].1
-                                        })
-                                    }) {
-                                        let idx = st.pending.remove(pos);
-                                        for &lim_idx in &call_limits[idx] {
-                                            st.active_counts[lim_idx] += 1;
-                                        }
-                                        break Some(idx);
-                                    }
-                                    if st.pending.is_empty() {
-                                        break None;
-                                    }
-                                    st = cvar.wait(st).expect("wave scheduler wait");
-                                }
-                            };
-                            let Some(idx) = pick else { break };
-                            let outcome = exec_timed(&calls[idx], cancel);
-                            {
-                                let mut st = state.lock().expect("wave scheduler lock");
-                                for &lim_idx in &call_limits[idx] {
-                                    st.active_counts[lim_idx] =
-                                        st.active_counts[lim_idx].saturating_sub(1);
-                                }
-                                cvar.notify_all();
-                            }
-                            local.push((idx, outcome));
-                        }
-                        local
-                    })
-                })
-                .collect();
-            let mut all = Vec::with_capacity(calls.len());
-            for h in handles {
-                all.extend(h.join().expect("wave worker thread panicked"));
-            }
-            all
-        })
-    };
-    indexed.sort_unstable_by_key(|(idx, _)| *idx);
-    indexed.into_iter().map(|(_, out)| out).collect()
+    }
+    stamp_elapsed_ms(final_env, wall_ms)
 }

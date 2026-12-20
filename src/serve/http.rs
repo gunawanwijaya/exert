@@ -2,7 +2,7 @@
 
 use crate::model::{Envelope, ExertError};
 use crate::serve::admin_api::{ApiResp, handle_admin_request, query_param};
-use crate::serve::mcp_rpc::dispatch_rpc_as;
+use crate::serve::mcp_rpc::{dispatch_rpc_as, dispatch_rpc_stream};
 use crate::serve::session::SessionHub;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -350,8 +350,51 @@ fn handle_mcp_http(hub: &SessionHub, stream: &mut TcpStream, req: &HttpReq, acto
                 .unwrap_or_else(|| {
                     format!("mcp-{}", NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed))
                 });
-            let outcome = dispatch_rpc_as(hub, &sess_id, actor, &msg);
+            let wants_sse = req
+                .headers
+                .get("accept")
+                .is_some_and(|a| a.contains("text/event-stream"));
+            if wants_sse && msg.get("id").is_some() {
+                let mut sse_started = false;
+                let mut write_err = false;
+                let mut emit_sse = |notif: Value| {
+                    if write_err {
+                        return;
+                    }
+                    if !sse_started {
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nMcp-Session-Id: {sess_id}\r\nConnection: close\r\n\r\n"
+                        );
+                        if stream.write_all(hdr.as_bytes()).is_err() || stream.flush().is_err() {
+                            write_err = true;
+                            return;
+                        }
+                        sse_started = true;
+                    }
+                    let chunk = format!(
+                        "event: message\ndata: {}\n\n",
+                        serde_json::to_string(&notif).unwrap_or_default()
+                    );
+                    if stream.write_all(chunk.as_bytes()).is_err() || stream.flush().is_err() {
+                        write_err = true;
+                    }
+                };
+                let outcome = dispatch_rpc_stream(hub, &sess_id, actor, &msg, &mut emit_sse);
+                for n in outcome.notifications {
+                    emit_sse(n);
+                }
+                if let Some(response) = outcome.response {
+                    emit_sse(response);
+                } else if !sse_started {
+                    let mut resp = ApiResp::json(202, &json!({}));
+                    resp.body.clear();
+                    resp.headers.push((String::from("Mcp-Session-Id"), sess_id));
+                    let _ = write_api_resp(stream, &resp);
+                }
+                return;
+            }
 
+            let outcome = dispatch_rpc_as(hub, &sess_id, actor, &msg);
             let Some(response) = outcome.response else {
                 let mut resp = ApiResp::json(202, &json!({}));
                 resp.body.clear();
@@ -359,33 +402,9 @@ fn handle_mcp_http(hub: &SessionHub, stream: &mut TcpStream, req: &HttpReq, acto
                 let _ = write_api_resp(stream, &resp);
                 return;
             };
-
-            let wants_sse = req
-                .headers
-                .get("accept")
-                .is_some_and(|a| a.contains("text/event-stream"));
-            if wants_sse {
-                let mut body = String::new();
-                for n in &outcome.notifications {
-                    body.push_str("event: message\ndata: ");
-                    body.push_str(&serde_json::to_string(n).unwrap_or_default());
-                    body.push_str("\n\n");
-                }
-                body.push_str("event: message\ndata: ");
-                body.push_str(&serde_json::to_string(&response).unwrap_or_default());
-                body.push_str("\n\n");
-                let resp = ApiResp {
-                    status: 200,
-                    content_type: "text/event-stream",
-                    headers: vec![(String::from("Mcp-Session-Id"), sess_id)],
-                    body,
-                };
-                let _ = write_api_resp(stream, &resp);
-            } else {
-                let mut resp = ApiResp::json(200, &response);
-                resp.headers.push((String::from("Mcp-Session-Id"), sess_id));
-                let _ = write_api_resp(stream, &resp);
-            }
+            let mut resp = ApiResp::json(200, &response);
+            resp.headers.push((String::from("Mcp-Session-Id"), sess_id));
+            let _ = write_api_resp(stream, &resp);
         }
         "GET" => {
             if !hub.allows_actor(actor, "mcp:sse") {

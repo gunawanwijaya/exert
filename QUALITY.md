@@ -30,27 +30,27 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `src/conv/mod.rs` | 96.43% | 88.30% | 75.00% | 3 |
 | `src/conv/xml.rs` | 98.21% | 98.36% | 100.00% | 1 |
 | `src/dag.rs` | 88.75% | 88.12% | 76.19% | 45 |
-| `src/fsa.rs` | 87.43% | 86.47% | 97.06% | 90 |
-| `src/main.rs` | 81.96% | 74.78% | 68.57% | 79 |
+| `src/fsa.rs` | 87.82% | 86.87% | 97.62% | 99 |
+| `src/main.rs` | 77.41% | 72.58% | 70.00% | 122 |
 | `src/model.rs` | 100.00% | 100.00% | 100.00% | 0 |
 | `src/otel/mod.rs` | 92.72% | 89.58% | 90.00% | 26 |
 | `src/otel/otlp.rs` | 85.75% | 81.84% | 84.00% | 51 |
 | `src/otel/ring.rs` | 96.30% | 96.18% | 100.00% | 5 |
 | `src/query.rs` | 94.32% | 87.59% | 100.00% | 10 |
 | `src/rbac.rs` | 100.00% | 100.00% | 100.00% | 0 |
-| `src/runner.rs` | 91.19% | 90.28% | 97.22% | 42 |
+| `src/runner.rs` | 85.92% | 84.15% | 91.89% | 77 |
 | `src/serve/admin_api.rs` | 78.80% | 77.85% | 80.95% | 106 |
 | `src/serve/auth.rs` | 92.44% | 88.49% | 94.12% | 9 |
 | `src/serve/env_store.rs` | 73.54% | 73.20% | 73.91% | 68 |
-| `src/serve/http.rs` | 82.51% | 79.06% | 80.77% | 71 |
-| `src/serve/mcp_rpc.rs` | 96.68% | 94.43% | 85.00% | 10 |
-| `src/serve/mcp_tools.rs` | 90.15% | 91.98% | 80.00% | 33 |
+| `src/serve/http.rs` | 80.71% | 77.42% | 81.48% | 82 |
+| `src/serve/mcp_rpc.rs` | 96.85% | 94.64% | 86.36% | 10 |
+| `src/serve/mcp_tools.rs` | 85.34% | 83.84% | 85.00% | 61 |
 | `src/serve/mcp_upstream.rs` | 77.39% | 80.87% | 64.71% | 52 |
 | `src/serve/mod.rs` | 75.16% | 71.51% | 33.33% | 38 |
 | `src/serve/session.rs` | 87.28% | 84.00% | 88.14% | 51 |
-| `src/serve/stdio.rs` | 80.00% | 76.92% | 100.00% | 4 |
+| `src/serve/stdio.rs` | 66.67% | 64.71% | 50.00% | 8 |
 | `src/unsafe_ffi.rs` | 69.70% | 72.73% | 50.00% | 50 |
-| **all rust files** | **88.39%** | **86.25%** | **85.46%** | **922** |
+| **all rust files** | **87.38%** | **84.98%** | **85.36%** | **1052** |
 <!-- /unit-cover-rust.md -->
 
 ## 2. Artifact Size Budgets (`bench-size.md`)
@@ -68,9 +68,9 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- bench-exert-core.md -->
 | Workload | Throughput | Elapsed | Detail |
 | :--- | ---: | ---: | :--- |
-| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `150 runs/s` | `333.98 ms` | `fp=5bcdb061` |
-| 2. Two-phase FSA step (2000 transitions) | `41,705 steps/s` | `47.96 ms` | `gates+effects=2` |
-| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `63 queries/s` | `3152.09 ms` | `SmallBitSet` |
+| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `144 runs/s` | `346.83 ms` | `fp=5bcdb061` |
+| 2. Two-phase FSA step (2000 transitions) | `45,406 steps/s` | `44.05 ms` | `gates+effects=2` |
+| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `61 queries/s` | `3299.16 ms` | `SmallBitSet` |
 <!-- /bench-exert-core.md -->
 
 ## 4. Core Unit, Fuzz & Concurrency Matrix (`unit-exert-core.md`)
@@ -109,6 +109,8 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `core_unit` | Positive | `strict_tag_limits_validation_cases` |
 | `core_unit` | Positive | `strict_resolve_jobs_and_parse_tag_limit_arg` |
 | `core_unit` | Positive | `runner_tag_limits_cap_slow_nodes_while_fast_overlaps` |
+| `core_unit` | Positive | `runner_continuous_dispatch_and_live_otel_observer` |
+| `core_unit` | Positive | `fsa_next_ready_calls_orders_errors_deterministically` |
 | `cli_unit` | Positive | `positive_cli_help_and_version` |
 | `cli_unit` | Negative / Guard | `negative_cli_flag_guards` |
 | `cli_unit` | Positive | `positive_cli_folder_meta_root_validate_and_out_file` |
@@ -119,6 +121,7 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `cli_unit` | Positive | `positive_and_negative_cli_conv_file_and_flags` |
 | `cli_unit` | Negative / Guard | `negative_cli_serve_arg_and_missing_file_guards` |
 | `cli_unit` | Positive | `strict_cli_jobs_and_tag_limit_guards` |
+| `cli_unit` | Positive | `cli_progress_modes_and_ndjson_heartbeat` |
 | `mcp_unit` | Positive | `positive_mcp_initialize_tools_resources_completions_and_prompts` |
 | `mcp_unit` | Positive | `positive_mcp_http_roundtrip_and_api_save_csrf_guard` |
 | `mcp_unit` | Positive | `positive_and_negative_mcp_rpc_and_http_edge_branches` |
@@ -239,10 +242,13 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `MAX_JOBS` | `const` | `src/runner.rs` | Maximum explicit worker threads allowed across CLI, HTTP, and MCP (`0` auto-sizes within `1..=MAX_JOBS`). |
 | `resolve_jobs` | `fn` | `src/runner.rs` | Validates and resolves `jobs` (`0` = host CPU cores capped to `MAX_JOBS`, `1..=MAX_JOBS` = explicit, `> MAX_JOBS` = error). |
 | `parse_tag_limit_arg` | `fn` | `src/runner.rs` | Parses a CLI `--limit <key>=<value>:<N>` override (`N` in `1..=MAX_JOBS`). |
-| `run_session_jobs` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] across parallel Kahn waves honoring `meta.tag_limits`. |
-| `run_session_jobs_with_limits` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] across parallel Kahn waves with runtime `tag_limits` overrides. |
-| `run_session_traced` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] across parallel Kahn waves honoring `meta.tag_limits` and emits OTel telemetry. |
-| `run_session_traced_with_limits` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] with runtime `tag_limits` overrides and records real `exec.node` spans & metrics. |
+| `ActiveNode` | `struct` | `src/runner.rs` | Active running node snapshot emitted in lifecycle and heartbeat events. |
+| `RunEvent` | `enum` | `src/runner.rs` | Real-time lifecycle event emitted by [`run_session_observed`] and [`run_session_traced_observed`]. |
+| `format_active_nodes` | `fn` | `src/runner.rs` | Formats active nodes as a compact comma-separated status string (`x04.fuzz 12.0s, x04.cov 3.1s`). |
+| `run_session_jobs` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] honoring `meta.tag_limits`. |
+| `run_session_observed` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] with continuous `Check` dispatch, `tag_limits`, and a live [`RunEvent`] observer. |
+| `run_session_traced` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] honoring `meta.tag_limits` and emits live per-node OTel telemetry. |
+| `run_session_traced_observed` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] with continuous `Check` dispatch, `tag_limits`, live OTel emission, and a [`RunEvent`] observer. |
 | `OPENAPI_ADMIN_JSON` | `const` | `src/serve/admin_api.rs` | Embedded single-truth OpenAPI 3.1.0 specification for `/admin/*`. |
 | `ApiResp` | `struct` | `src/serve/admin_api.rs` | Simple HTTP response returned by Admin API handlers. |
 | `load_admin_html` | `fn` | `src/serve/admin_api.rs` | Loads `target/.cache/exert/bundle/admin.min.html` (or fallback HTML if unbuilt). |
@@ -271,8 +277,10 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `req_id_key` | `fn` | `src/serve/mcp_rpc.rs` | Converts a JSON-RPC `id` (number or string) into a canonical lookup key. |
 | `dispatch_rpc` | `fn` | `src/serve/mcp_rpc.rs` | Dispatches an incoming MCP JSON-RPC message without actor context (stdio or unauthenticated loopback). |
 | `dispatch_rpc_as` | `fn` | `src/serve/mcp_rpc.rs` | Dispatches an incoming MCP JSON-RPC message scoped to authenticated `actor`. |
+| `dispatch_rpc_stream` | `fn` | `src/serve/mcp_rpc.rs` | Dispatches an incoming MCP JSON-RPC message while streaming progress/heartbeat notifications live to `emit`. |
 | `list_tools_for_actor` | `fn` | `src/serve/mcp_tools.rs` | Lists all built-in, canon `tool`, and allowlisted upstream MCP tools permitted for `actor`. |
-| `call_tool_for_actor` | `fn` | `src/serve/mcp_tools.rs` | Executes an MCP `tools/call` invocation with RBAC fencing, OTel tracing, and optional progress notifications. |
+| `call_tool_for_actor` | `fn` | `src/serve/mcp_tools.rs` | Executes an MCP `tools/call` invocation, collecting notifications into the returned `Vec`. |
+| `call_tool_for_actor_stream` | `fn` | `src/serve/mcp_tools.rs` | Executes an MCP `tools/call` invocation, streaming progress and heartbeat notifications live to `emit`. |
 | `allow_matches` | `fn` | `src/serve/mcp_upstream.rs` | Returns `true` if `tool_name` matches any allowlist pattern (`*`, exact, or `prefix*`). |
 | `UpstreamPool` | `struct` | `src/serve/mcp_upstream.rs` | Pool of active stdio MCP upstream servers declared in a [`Canon`]. |
 | `ServeConfig` | `struct` | `src/serve/mod.rs` | Runtime configuration for `exert serve`. |

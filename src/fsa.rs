@@ -330,6 +330,62 @@ fn total_stage_ms(stage_ms: &BTreeMap<String, u64>) -> u64 {
     stage_ms.values().copied().sum()
 }
 
+fn build_check_envelope(
+    targets: &[String],
+    waves: &[Vec<String>],
+    waived: &[String],
+    memo: &BTreeMap<String, Value>,
+    stage_ms: &BTreeMap<String, u64>,
+    errors: &[ExertError],
+) -> Envelope {
+    if errors.is_empty() {
+        let mut passed = Vec::new();
+        let mut out = serde_json::Map::new();
+        for t in targets {
+            if waived.contains(t) {
+                continue;
+            }
+            passed.push(t.clone());
+            if let Some(v) = memo.get(t) {
+                out.insert(t.clone(), v.clone());
+            }
+        }
+        Envelope::ok(json!({
+            "passed": passed,
+            "waived": waived,
+            "results": out,
+            "stage_ms": stage_ms,
+            "stage_total_ms": total_stage_ms(stage_ms),
+        }))
+    } else {
+        let mut order: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut seq = 0usize;
+        for w in waves {
+            for id in w {
+                order.entry(id.as_str()).or_insert_with(|| {
+                    let cur = seq;
+                    seq += 1;
+                    cur
+                });
+            }
+        }
+        let mut sorted: Vec<(usize, usize, ExertError)> = errors
+            .iter()
+            .enumerate()
+            .map(|(orig, err)| {
+                let pos = err
+                    .id
+                    .as_deref()
+                    .and_then(|id| order.get(id).copied())
+                    .unwrap_or(usize::MAX);
+                (pos, orig, err.clone())
+            })
+            .collect();
+        sorted.sort_by_key(|(pos, orig, _)| (*pos, *orig));
+        Envelope::err(sorted.into_iter().map(|(_, _, e)| e).collect())
+    }
+}
+
 impl Session {
     /// Starts a stateless CI/DAG evaluation over explicit `targets` (or all declared `gate` nodes if empty).
     pub fn check(canon: Canon, targets: Vec<String>, facts: BTreeMap<String, Value>) -> Self {
@@ -481,28 +537,14 @@ impl Session {
                         *node_idx = 0;
                     }
                     if *wave_idx >= waves.len() {
-                        let env = if errors.is_empty() {
-                            let mut passed = Vec::new();
-                            let mut out = serde_json::Map::new();
-                            for t in targets.iter() {
-                                if waived.contains(t) {
-                                    continue;
-                                }
-                                passed.push(t.clone());
-                                if let Some(v) = self.memo.get(t) {
-                                    out.insert(t.clone(), v.clone());
-                                }
-                            }
-                            Envelope::ok(json!({
-                                "passed": passed,
-                                "waived": waived,
-                                "results": out,
-                                "stage_ms": self.stage_ms,
-                                "stage_total_ms": total_stage_ms(&self.stage_ms),
-                            }))
-                        } else {
-                            Envelope::err(errors.clone())
-                        };
+                        let env = build_check_envelope(
+                            targets,
+                            waves,
+                            waived,
+                            &self.memo,
+                            &self.stage_ms,
+                            errors,
+                        );
                         self.done = Some(env.clone());
                         return BatchOut::Done { result: env };
                     }
@@ -892,6 +934,93 @@ impl Session {
     /// Advances the coroutine by an entire parallel-safe DAG wave ([`BatchOut::Calls`]) or finishes ([`BatchOut::Done`]).
     pub fn next_ready_batch(&mut self) -> BatchOut {
         self.pull_calls(usize::MAX)
+    }
+
+    /// Returns total executable nodes planned in `Check` mode (`None` for `Probe`/`Step`).
+    pub fn check_total_nodes(&self) -> Option<usize> {
+        match &self.mode {
+            Mode::Check { waves, .. } => Some(waves.iter().map(Vec::len).sum()),
+            _ => None,
+        }
+    }
+
+    /// Returns all newly dependency-ready calls for continuous dispatch in `Check` mode.
+    ///
+    /// For `Probe`/`Step`, preserves wave and Phase-1/Phase-2 barriers by delegating to
+    /// [`Self::next_ready_batch`] when no calls are pending.
+    pub fn next_ready_calls(&mut self) -> BatchOut {
+        if let Some(env) = &self.done {
+            return BatchOut::Done {
+                result: env.clone(),
+            };
+        }
+        if !matches!(self.mode, Mode::Check { .. }) {
+            return if self.pending.is_empty() {
+                self.next_ready_batch()
+            } else {
+                BatchOut::Calls { calls: Vec::new() }
+            };
+        }
+        let Mode::Check {
+            targets,
+            waves,
+            wave_idx,
+            node_idx,
+            waived,
+            errors,
+        } = &mut self.mode
+        else {
+            unreachable!();
+        };
+
+        let mut blocked: BTreeSet<String> = BTreeSet::new();
+        let mut batch: Vec<CallReq> = Vec::new();
+        for wave in waves.iter() {
+            for id in wave {
+                if self.memo.contains_key(id)
+                    || self.memo_err.contains_key(id)
+                    || self.pending.contains(id)
+                    || waived.contains(id)
+                {
+                    continue;
+                }
+                let node = &self.canon.execs[id];
+                if node.status() == NodeStatus::DisabledPass {
+                    push_unique(waived, id);
+                    continue;
+                }
+                if failed_dep(&self.canon, &self.memo_err, id).is_some() {
+                    self.memo_err.entry(id.clone()).or_default();
+                    continue;
+                }
+                if extract_deps(node)
+                    .into_iter()
+                    .any(|d| self.pending.contains(&d) || blocked.contains(&d))
+                {
+                    blocked.insert(id.clone());
+                    continue;
+                }
+                match build_call(node, &self.canon, &self.facts, &self.memo) {
+                    Ok(call) => {
+                        self.pending.insert(id.clone());
+                        batch.push(call);
+                    }
+                    Err(err) => {
+                        self.memo_err.insert(id.clone(), alloc::vec![err.clone()]);
+                        errors.push(err);
+                    }
+                }
+            }
+        }
+
+        if !batch.is_empty() || !self.pending.is_empty() || !blocked.is_empty() {
+            return BatchOut::Calls { calls: batch };
+        }
+        *wave_idx = waves.len();
+        *node_idx = 0;
+        let env = build_check_envelope(targets, waves, waived, &self.memo, &self.stage_ms, errors);
+        self.done = Some(env.clone());
+        BatchOut::Done { result: env }
     }
 
     /// Feeds the host execution [`Envelope`] for pending call `id` back into the coroutine.

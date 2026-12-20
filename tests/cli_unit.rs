@@ -399,3 +399,83 @@ fn strict_cli_jobs_and_tag_limit_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_progress_modes_and_ndjson_heartbeat() {
+    let bad = bin().args(["--progress", "bogus"]).output().unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+    let bad_v: serde_json::Value = serde_json::from_slice(&bad.stdout).expect("json err");
+    assert_eq!(bad_v["errors"][0]["code"], "E_CLI");
+    assert!(
+        bad_v["errors"][0]["hint"]
+            .as_str()
+            .is_some_and(|h| !h.is_empty())
+    );
+
+    let bad_eq = bin().args(["--progress=nope"]).output().unwrap();
+    assert_eq!(bad_eq.status.code(), Some(2));
+
+    let dir = std::env::temp_dir().join(format!(
+        "exert-cli-prog-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let canon = dir.join("prog.jsonl");
+    std::fs::write(
+        &canon,
+        r#"{"kind":"gate","id":"slow","cmd":["sh","-c","sleep 2.25 && printf '{\"data\":true}'"]}"#,
+    )
+    .unwrap();
+    let cpath = canon.to_str().unwrap();
+
+    let out = bin()
+        .args(["-f", cpath, "--progress=ndjson"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let stdout_v: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("stdout must stay single JSON envelope");
+    assert!(stdout_v["data"]["elapsed_ms"].as_u64().is_some());
+
+    let stderr_txt = String::from_utf8_lossy(&out.stderr);
+    let evs: Vec<serde_json::Value> = stderr_txt
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid ndjson line"))
+        .collect();
+    assert!(evs.iter().any(|e| e["event"] == "run_start"));
+    assert!(
+        evs.iter()
+            .any(|e| e["event"] == "node_start" && e["id"] == "slow")
+    );
+    assert!(evs.iter().any(|e| e["event"] == "heartbeat"));
+    assert!(
+        evs.iter()
+            .any(|e| e["event"] == "node_done" && e["id"] == "slow" && e["ok"] == true)
+    );
+    assert!(
+        evs.iter()
+            .any(|e| e["event"] == "run_done" && e["ok"] == true)
+    );
+
+    let fast_canon = dir.join("fast.jsonl");
+    std::fs::write(
+        &fast_canon,
+        r#"{"kind":"gate","id":"fast","cmd":["sh","-c","printf '{\"data\":true}'"]}"#,
+    )
+    .unwrap();
+    let off = bin()
+        .args(["-f", fast_canon.to_str().unwrap(), "--progress", "off"])
+        .output()
+        .unwrap();
+    assert_eq!(off.status.code(), Some(0));
+    assert!(
+        off.stderr.is_empty(),
+        "--progress off must keep stderr empty"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

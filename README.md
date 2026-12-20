@@ -3,7 +3,7 @@
 <!-- doc-badges.md -->
 [![CI](https://github.com/gunawanwijaya/exert/actions/workflows/ci.yml/badge.svg)](https://github.com/gunawanwijaya/exert/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/badge/release-v0.7.0--rc.1-orange)](https://github.com/gunawanwijaya/exert/releases)
-[![Coverage](https://img.shields.io/badge/exert%20cov-88.39%25-brightgreen)](./QUALITY.md)
+[![Coverage](https://img.shields.io/badge/exert%20cov-87.38%25-brightgreen)](./QUALITY.md)
 [![no_std](https://img.shields.io/badge/lite%20%2B%20otel--core-no__std%20%2B%20wasm32-blue)](./docs/exert.md)
 [![Unsafe](https://img.shields.io/badge/unsafe-quarantined-success)](./.exert.jsonl)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
@@ -93,9 +93,9 @@ Prebuilt binaries and bundles are staged as draft GitHub Releases (`*-*` pre-rel
 <!-- bench-exert-core.md -->
 | Workload | Throughput | Elapsed | Detail |
 | :--- | ---: | ---: | :--- |
-| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `150 runs/s` | `333.98 ms` | `fp=5bcdb061` |
-| 2. Two-phase FSA step (2000 transitions) | `41,705 steps/s` | `47.96 ms` | `gates+effects=2` |
-| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `63 queries/s` | `3152.09 ms` | `SmallBitSet` |
+| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `144 runs/s` | `346.83 ms` | `fp=5bcdb061` |
+| 2. Two-phase FSA step (2000 transitions) | `45,406 steps/s` | `44.05 ms` | `gates+effects=2` |
+| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `61 queries/s` | `3299.16 ms` | `SmallBitSet` |
 <!-- /bench-exert-core.md -->
 
 Full quality gates, coverage table, and test audit matrix live in [`QUALITY.md`](./QUALITY.md).

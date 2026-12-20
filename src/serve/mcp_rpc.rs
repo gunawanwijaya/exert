@@ -2,7 +2,7 @@
 
 use crate::otel::{KeyValue, MetricKind, MetricValue};
 use crate::query::read_node_resource;
-use crate::serve::mcp_tools::{call_tool_for_actor, list_tools_for_actor};
+use crate::serve::mcp_tools::{call_tool_for_actor_stream, list_tools_for_actor};
 use crate::serve::session::{LogLevel, SessionHub};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -62,6 +62,22 @@ pub fn dispatch_rpc_as(
     actor: Option<&str>,
     msg: &Value,
 ) -> RpcOutcome {
+    let mut notifications = Vec::new();
+    let mut outcome = dispatch_rpc_stream(hub, session_id, actor, msg, &mut |n| {
+        notifications.push(n);
+    });
+    outcome.notifications = notifications;
+    outcome
+}
+
+/// Dispatches an incoming MCP JSON-RPC message while streaming progress/heartbeat notifications live to `emit`.
+pub fn dispatch_rpc_stream(
+    hub: &SessionHub,
+    session_id: &str,
+    actor: Option<&str>,
+    msg: &Value,
+    emit: &mut dyn FnMut(Value),
+) -> RpcOutcome {
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
     let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
     let id_opt = msg.get("id");
@@ -117,18 +133,19 @@ pub fn dispatch_rpc_as(
             let progress_tok = params.get("_meta").and_then(|m| m.get("progressToken"));
             let req_key = req_id_key(id);
             let cancel_flag = hub.register_cancel(&req_key);
-            let (result, notifications) = call_tool_for_actor(
+            let result = call_tool_for_actor_stream(
                 hub,
                 actor,
                 name,
                 &args,
                 progress_tok,
                 Some(cancel_flag.as_ref()),
+                emit,
             );
             hub.clear_cancel(&req_key);
             RpcOutcome {
                 response: Some(json!({ "jsonrpc": "2.0", "id": id, "result": result })),
-                notifications,
+                notifications: Vec::new(),
             }
         }
         "resources/list" => {

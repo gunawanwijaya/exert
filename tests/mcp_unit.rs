@@ -80,6 +80,49 @@ fn positive_mcp_initialize_tools_resources_completions_and_prompts() {
     .response
     .unwrap();
     assert_eq!(chk_auto["result"]["isError"], false);
+
+    let (direct_res, direct_notifs) = exert::serve::mcp_tools::call_tool_for_actor(
+        &hub,
+        None,
+        "exert_check",
+        &json!({"targets":["chk"]}),
+        Some(&json!("direct-tok")),
+        None,
+    );
+    assert_eq!(direct_res["isError"], false);
+    let prog_vals: Vec<u64> = direct_notifs
+        .iter()
+        .filter(|n| n["method"] == "notifications/progress")
+        .map(|n| n["params"]["progress"].as_u64().expect("progress int"))
+        .collect();
+    assert!(
+        prog_vals.len() >= 2,
+        "expected RunStart + NodeDone progress: {direct_notifs:?}"
+    );
+    assert!(
+        prog_vals.windows(2).all(|w| w[0] < w[1]),
+        "MCP progress must strictly increase: {prog_vals:?}"
+    );
+
+    let mut streamed: Vec<serde_json::Value> = Vec::new();
+    let stream_out = exert::serve::mcp_rpc::dispatch_rpc_stream(
+        &hub,
+        "s1",
+        None,
+        &json!({
+            "jsonrpc":"2.0","id":34,"method":"tools/call",
+            "params":{"name":"exert_check","arguments":{"targets":["chk"]},"_meta":{"progressToken":"stream-tok"}}
+        }),
+        &mut |n| streamed.push(n),
+    );
+    assert!(stream_out.notifications.is_empty());
+    assert_eq!(stream_out.response.unwrap()["result"]["isError"], false);
+    assert!(
+        streamed
+            .iter()
+            .any(|n| n["method"] == "notifications/progress" && n["params"]["total"] == 1),
+        "expected streamed progress with total=1: {streamed:?}"
+    );
     assert!(
         chk_auto["result"]["structuredContent"]["data"]["elapsed_ms"]
             .as_u64()

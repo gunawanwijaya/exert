@@ -7,14 +7,18 @@ use exert::model::{Envelope, ExertError};
 #[cfg(feature = "otel")]
 use exert::otel::OtelHub;
 #[cfg(feature = "otel")]
-use exert::runner::run_session_traced_with_limits;
-use exert::runner::{MAX_JOBS, parse_tag_limit_arg, resolve_jobs, run_session_jobs_with_limits};
-use serde_json::Value;
+use exert::runner::run_session_traced_observed;
+use exert::runner::{
+    MAX_JOBS, RunEvent, format_active_nodes, parse_tag_limit_arg, resolve_jobs,
+    run_session_observed,
+};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -33,6 +37,7 @@ Options:
   -F, --filter <expr>    Filter gates/tools by tag or meta (e.g. speed=fast, stack=rust,web, @kind=gate)
   -j, --jobs <N>         Max concurrent subprocesses per wave (default: 1, 0 = CPU cores, max: 32)
   --limit <k=v:N>        Cap concurrent nodes matching tag k=v (1..=32, repeatable)
+  --progress <mode>      Live stderr progress: auto (TTY >=500ms), ndjson, or off (default: auto)
   -s, --state <name>     Current FSA state (probe outgoing edges if -e omitted)
   -e, --event <name>     Event to trigger from -s (runs Phase-1 gates + Phase-2 effects)
   --dry-run              With -s and -e, evaluate Phase-1 gates only (skip Phase-2 effects)
@@ -77,6 +82,164 @@ fn emit_out(out_path: Option<&str>, text: &str) -> Result<(), String> {
     } else {
         println!("{text}");
         Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProgressMode {
+    Auto,
+    Ndjson,
+    Off,
+}
+
+fn parse_progress_mode(raw: &str) -> Result<ProgressMode, ExertError> {
+    match raw {
+        "auto" => Ok(ProgressMode::Auto),
+        "ndjson" => Ok(ProgressMode::Ndjson),
+        "off" => Ok(ProgressMode::Off),
+        other => Err(
+            ExertError::new("E_CLI", None, format!("invalid --progress mode '{other}'"))
+                .with_hint("allowed values: auto, ndjson, off"),
+        ),
+    }
+}
+
+fn active_json(active: &[exert::runner::ActiveNode]) -> Vec<Value> {
+    let mut out = Vec::with_capacity(active.len());
+    for a in active {
+        out.push(json!({"id": a.id, "elapsed_ms": a.elapsed_ms}));
+    }
+    out
+}
+
+fn fmt_total(total: Option<usize>) -> String {
+    match total {
+        Some(t) => t.to_string(),
+        None => String::from("?"),
+    }
+}
+
+fn emit_progress_event(mode: ProgressMode, start: &mut Instant, ev: RunEvent) {
+    let mut err = io::stderr().lock();
+    match mode {
+        ProgressMode::Off => {}
+        ProgressMode::Ndjson => {
+            if matches!(ev, RunEvent::RunStart { .. }) {
+                *start = Instant::now();
+            }
+            let payload = match ev {
+                RunEvent::RunStart { total, max_workers } => {
+                    json!({"event":"run_start","total":total,"max_workers":max_workers})
+                }
+                RunEvent::NodeStart {
+                    id,
+                    done,
+                    total,
+                    active,
+                } => json!({
+                    "event":"node_start","id":id,"done":done,"total":total,
+                    "active": active_json(&active)
+                }),
+                RunEvent::NodeDone {
+                    id,
+                    ok,
+                    elapsed_ms,
+                    done,
+                    total,
+                    active,
+                    error_code,
+                } => json!({
+                    "event":"node_done","id":id,"ok":ok,"elapsed_ms":elapsed_ms,"done":done,"total":total,
+                    "error_code":error_code,
+                    "active": active_json(&active)
+                }),
+                RunEvent::Heartbeat {
+                    elapsed_ms,
+                    done,
+                    total,
+                    active,
+                    waiting,
+                } => json!({
+                    "event":"heartbeat","elapsed_ms":elapsed_ms,"done":done,"total":total,"waiting":waiting,
+                    "active": active_json(&active)
+                }),
+                RunEvent::RunDone {
+                    ok,
+                    elapsed_ms,
+                    done,
+                    total,
+                } => {
+                    json!({"event":"run_done","ok":ok,"elapsed_ms":elapsed_ms,"done":done,"total":total})
+                }
+            };
+            let _ = writeln!(err, "{payload}");
+            let _ = err.flush();
+        }
+        ProgressMode::Auto => {
+            if matches!(ev, RunEvent::RunStart { .. }) {
+                *start = Instant::now();
+                return;
+            }
+            if start.elapsed() < Duration::from_millis(500) {
+                return;
+            }
+            let secs = start.elapsed().as_secs_f64();
+            match ev {
+                RunEvent::NodeDone {
+                    id,
+                    ok,
+                    elapsed_ms,
+                    done,
+                    total,
+                    active,
+                    error_code,
+                } => {
+                    let tot = fmt_total(total);
+                    let tag = if ok {
+                        "ok"
+                    } else {
+                        error_code.as_deref().unwrap_or("err")
+                    };
+                    let running = if active.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" running=[{}]", format_active_nodes(&active))
+                    };
+                    let _ = writeln!(
+                        err,
+                        "[exert +{secs:.1}s] {done}/{tot} {id} {tag} ({elapsed_ms}ms){running}"
+                    );
+                    let _ = err.flush();
+                }
+                RunEvent::Heartbeat {
+                    done,
+                    total,
+                    active,
+                    waiting,
+                    ..
+                } => {
+                    let tot = fmt_total(total);
+                    let _ = writeln!(
+                        err,
+                        "[exert +{secs:.1}s] {done}/{tot} running=[{}] waiting={waiting}",
+                        format_active_nodes(&active)
+                    );
+                    let _ = err.flush();
+                }
+                RunEvent::RunDone {
+                    ok,
+                    elapsed_ms,
+                    done,
+                    total,
+                } => {
+                    let tot = fmt_total(total);
+                    let status = if ok { "ok" } else { "failed" };
+                    let _ = writeln!(err, "[exert] {status} {done}/{tot} in {elapsed_ms}ms");
+                    let _ = err.flush();
+                }
+                RunEvent::RunStart { .. } | RunEvent::NodeStart { .. } => {}
+            }
+        }
     }
 }
 
@@ -426,6 +589,7 @@ fn main() -> ExitCode {
     let mut raw_filters: Vec<String> = Vec::new();
     let mut raw_limits: Vec<String> = Vec::new();
     let mut jobs: usize = 1;
+    let mut progress_mode = ProgressMode::Auto;
     let mut state: Option<String> = None;
     let mut event: Option<String> = None;
     let mut dry_run = false;
@@ -481,6 +645,27 @@ fn main() -> ExitCode {
                     );
                 };
                 jobs = v;
+            }
+            "--progress" => {
+                i += 1;
+                let Some(raw) = args.get(i) else {
+                    return emit_exert_err(
+                        ExertError::new("E_CLI", None, "--progress requires a mode")
+                            .with_hint("allowed values: auto, ndjson, off"),
+                        2,
+                    );
+                };
+                match parse_progress_mode(raw) {
+                    Ok(m) => progress_mode = m,
+                    Err(e) => return emit_exert_err(e, 2),
+                }
+            }
+            s if s.starts_with("--progress=") => {
+                let raw = s.trim_start_matches("--progress=");
+                match parse_progress_mode(raw) {
+                    Ok(m) => progress_mode = m,
+                    Err(e) => return emit_exert_err(e, 2),
+                }
             }
             "--limit" => {
                 i += 1;
@@ -642,13 +827,30 @@ fn main() -> ExitCode {
             (None, Some(_)) => unreachable!(),
         };
 
+        let progress_active = match progress_mode {
+            ProgressMode::Ndjson => true,
+            ProgressMode::Auto => io::stderr().is_terminal(),
+            ProgressMode::Off => false,
+        };
+        let mut progress_start = Instant::now();
+        let mut progress_cb = |ev: RunEvent| {
+            emit_progress_event(progress_mode, &mut progress_start, ev);
+        };
+        let obs = if progress_active {
+            Some(&mut progress_cb as &mut dyn FnMut(RunEvent))
+        } else {
+            None
+        };
+
         #[cfg(feature = "otel")]
         let env = match &otel_hub {
-            Some(hub) => run_session_traced_with_limits(sess, worker_count, &cli_limits, None, hub),
-            None => run_session_jobs_with_limits(sess, worker_count, &cli_limits, None),
+            Some(hub) => {
+                run_session_traced_observed(sess, worker_count, &cli_limits, None, hub, obs)
+            }
+            None => run_session_observed(sess, worker_count, &cli_limits, None, obs),
         };
         #[cfg(not(feature = "otel"))]
-        let env = run_session_jobs_with_limits(sess, worker_count, &cli_limits, None);
+        let env = run_session_observed(sess, worker_count, &cli_limits, None, obs);
 
         if !env.is_ok() {
             all_ok = false;
