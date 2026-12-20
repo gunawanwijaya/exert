@@ -3,7 +3,7 @@
 <!-- doc-badges.md -->
 [![CI](https://github.com/gunawanwijaya/exert/actions/workflows/ci.yml/badge.svg)](https://github.com/gunawanwijaya/exert/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/badge/release-v0.7.0--rc.1-orange)](https://github.com/gunawanwijaya/exert/releases)
-[![Coverage](https://img.shields.io/badge/exert%20cov-87.38%25-brightgreen)](./QUALITY.md)
+[![Coverage](https://img.shields.io/badge/exert%20cov-87.42%25-brightgreen)](./QUALITY.md)
 [![no_std](https://img.shields.io/badge/lite%20%2B%20otel--core-no__std%20%2B%20wasm32-blue)](./docs/exert.md)
 [![Unsafe](https://img.shields.io/badge/unsafe-quarantined-success)](./.exert.jsonl)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
@@ -33,7 +33,7 @@ exert serve --http -p 7437              # Bounded loopback /mcp + /admin workben
 exert serve --stdio                     # Strict JSON-RPC 2.0 stdio MCP server
 ```
 
-- **Admin Workbench (`lmnop@0.6.0`):** Build `target/.cache/exert/bundle/admin.min.html` via `make ui` (or download from GitHub Releases) or override with `EXERT_UI_FILE=/path/to/admin.min.html`.
+- **Admin Workbench (`lmnop@0.6.1`):** Build `target/.cache/exert/bundle/admin.min.html` via `make ui` (or download from GitHub Releases) or override with `EXERT_UI_FILE=/path/to/admin.min.html`.
 - **OpenTelemetry (`exert::otel`):** Set `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` (plus optional `OTEL_EXPORTER_OTLP_HEADERS` and `EXERT_OTEL_FILE`) to export OTLP/HTTP JSON traces, logs, and metrics alongside `/admin/otel/buffer` and `/admin/sse`.
 
 ## Cargo Features
@@ -75,7 +75,7 @@ Prebuilt binaries and bundles are staged as draft GitHub Releases (`*-*` pre-rel
 | `exert-aarch64-apple-darwin` | `macos-latest` | Release CLI binary (Apple Silicon) |
 | `exert-x86_64-pc-windows-msvc.exe` | `windows-latest` | Release CLI binary |
 | `exert.wasm` | `wasm32-unknown-unknown` (`ffi`) | Detached `#![no_std]`-core coroutine |
-| `admin.min.html` | `web/admin/` + `lmnop@0.6.0` | Self-contained Admin Workbench |
+| `admin.min.html` | `web/admin/` + `lmnop@0.6.1` | Self-contained Admin Workbench |
 | `SHA256SUMS` | All staged release assets | SHA-256 checksum manifest |
 
 ## Artifact Size Budgets
@@ -83,9 +83,9 @@ Prebuilt binaries and bundles are staged as draft GitHub Releases (`*-*` pre-rel
 <!-- bench-size.md -->
 | Artifact | Raw Size | Gzip (L9) | Budget |
 | :--- | ---: | ---: | ---: |
-| `exert` (release CLI) | **`1,359,840 B`** | `639,144 B` | `<= 2,000,000 B` |
-| `exert.wasm` (`wasm32` `ffi`) | **`392,219 B`** | `129,800 B` | `<= 450,000 B` |
-| `admin.min.html` (`web/admin/` + `lmnop@0.6.0`) | **`260,295 B`** | `87,430 B` | `<= 262,144 B` |
+| `exert` (release CLI) | **`1,403,392 B`** | `659,921 B` | `<= 2,000,000 B` |
+| `exert.wasm` (`wasm32` `ffi`) | **`398,122 B`** | `132,284 B` | `<= 450,000 B` |
+| `admin.min.html` (`web/admin/` + `lmnop@0.6.1`) | **`244,769 B`** | `81,844 B` | `<= 262,144 B` |
 <!-- /bench-size.md -->
 
 ## Core Benchmarks
@@ -93,9 +93,9 @@ Prebuilt binaries and bundles are staged as draft GitHub Releases (`*-*` pre-rel
 <!-- bench-exert-core.md -->
 | Workload | Throughput | Elapsed | Detail |
 | :--- | ---: | ---: | :--- |
-| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `144 runs/s` | `346.83 ms` | `fp=5bcdb061` |
-| 2. Two-phase FSA step (2000 transitions) | `45,406 steps/s` | `44.05 ms` | `gates+effects=2` |
-| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `61 queries/s` | `3299.16 ms` | `SmallBitSet` |
+| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `152 runs/s` | `329.75 ms` | `fp=5bcdb061` |
+| 2. Two-phase FSA step (2000 transitions) | `43,037 steps/s` | `46.47 ms` | `gates+effects=2` |
+| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `64 queries/s` | `3122.05 ms` | `SmallBitSet` |
 <!-- /bench-exert-core.md -->
 
 Full quality gates, coverage table, and test audit matrix live in [`QUALITY.md`](./QUALITY.md).

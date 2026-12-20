@@ -39,18 +39,18 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `src/query.rs` | 94.32% | 87.59% | 100.00% | 10 |
 | `src/rbac.rs` | 100.00% | 100.00% | 100.00% | 0 |
 | `src/runner.rs` | 85.92% | 84.15% | 91.89% | 77 |
-| `src/serve/admin_api.rs` | 78.80% | 77.85% | 80.95% | 106 |
+| `src/serve/admin_api.rs` | 79.30% | 78.12% | 81.40% | 106 |
 | `src/serve/auth.rs` | 92.44% | 88.49% | 94.12% | 9 |
 | `src/serve/env_store.rs` | 73.54% | 73.20% | 73.91% | 68 |
-| `src/serve/http.rs` | 80.71% | 77.42% | 81.48% | 82 |
+| `src/serve/http.rs` | 79.78% | 76.30% | 79.31% | 90 |
 | `src/serve/mcp_rpc.rs` | 96.85% | 94.64% | 86.36% | 10 |
-| `src/serve/mcp_tools.rs` | 85.34% | 83.84% | 85.00% | 61 |
+| `src/serve/mcp_tools.rs` | 85.30% | 83.99% | 84.21% | 61 |
 | `src/serve/mcp_upstream.rs` | 77.39% | 80.87% | 64.71% | 52 |
 | `src/serve/mod.rs` | 75.16% | 71.51% | 33.33% | 38 |
-| `src/serve/session.rs` | 87.28% | 84.00% | 88.14% | 51 |
+| `src/serve/session.rs` | 89.01% | 86.53% | 89.23% | 51 |
 | `src/serve/stdio.rs` | 66.67% | 64.71% | 50.00% | 8 |
 | `src/unsafe_ffi.rs` | 69.70% | 72.73% | 50.00% | 50 |
-| **all rust files** | **87.38%** | **84.98%** | **85.36%** | **1052** |
+| **all rust files** | **87.42%** | **85.05%** | **85.39%** | **1060** |
 <!-- /unit-cover-rust.md -->
 
 ## 2. Artifact Size Budgets (`bench-size.md`)
@@ -58,9 +58,9 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- bench-size.md -->
 | Artifact | Raw Size | Gzip (L9) | Budget |
 | :--- | ---: | ---: | ---: |
-| `exert` (release CLI) | **`1,359,840 B`** | `639,144 B` | `<= 2,000,000 B` |
-| `exert.wasm` (`wasm32` `ffi`) | **`392,219 B`** | `129,800 B` | `<= 450,000 B` |
-| `admin.min.html` (`web/admin/` + `lmnop@0.6.0`) | **`260,295 B`** | `87,430 B` | `<= 262,144 B` |
+| `exert` (release CLI) | **`1,403,392 B`** | `659,921 B` | `<= 2,000,000 B` |
+| `exert.wasm` (`wasm32` `ffi`) | **`398,122 B`** | `132,284 B` | `<= 450,000 B` |
+| `admin.min.html` (`web/admin/` + `lmnop@0.6.1`) | **`244,769 B`** | `81,844 B` | `<= 262,144 B` |
 <!-- /bench-size.md -->
 
 ## 3. Core Benchmarks (`bench-exert-core.md`)
@@ -68,9 +68,9 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- bench-exert-core.md -->
 | Workload | Throughput | Elapsed | Detail |
 | :--- | ---: | ---: | :--- |
-| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `144 runs/s` | `346.83 ms` | `fp=5bcdb061` |
-| 2. Two-phase FSA step (2000 transitions) | `45,406 steps/s` | `44.05 ms` | `gates+effects=2` |
-| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `61 queries/s` | `3299.16 ms` | `SmallBitSet` |
+| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `152 runs/s` | `329.75 ms` | `fp=5bcdb061` |
+| 2. Two-phase FSA step (2000 transitions) | `43,037 steps/s` | `46.47 ms` | `gates+effects=2` |
+| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `64 queries/s` | `3122.05 ms` | `SmallBitSet` |
 <!-- /bench-exert-core.md -->
 
 ## 4. Core Unit, Fuzz & Concurrency Matrix (`unit-exert-core.md`)
@@ -135,6 +135,7 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `mcp_unit` | Positive | `positive_and_negative_env_store_security_guards` |
 | `mcp_unit` | Positive | `positive_and_negative_cli_auth_subcommands` |
 | `mcp_unit` | Positive | `positive_and_negative_admin_fs_sandbox_and_mode_bits` |
+| `mcp_unit` | Positive | `session_hub_run_ring_condvar_and_eviction` |
 | `conv_unit` | Positive | `positive_bpmn_roundtrip_and_cross_format_to_asl` |
 | `conv_unit` | Positive | `positive_dmn_roundtrip_preserves_hit_order_priority` |
 | `conv_unit` | Positive | `positive_cmmn_roundtrip_preserves_sentries_and_plan_items` |

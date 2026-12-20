@@ -1,9 +1,19 @@
 // @ts-check
 import { ring } from "lmnop/davis/da/ring";
-import { vis } from "lmnop/davis/vis";
 import { spark } from "lmnop/davis/vis/spark";
 import { lmn } from "lmnop/lmn";
 import { icon } from "../icons.js";
+
+/**
+ * Format wall elapsed_ms and parallel stage_total_ms compactly.
+ * @param {number} elapsedMs
+ * @param {number} [stageTotalMs]
+ */
+export function formatCheckTiming(elapsedMs, stageTotalMs = 0) {
+  const wall = Math.max(0, Math.round(Number(elapsedMs) || 0));
+  const stage = Math.max(0, Math.round(Number(stageTotalMs) || 0));
+  return stage > wall && wall > 0 ? `${wall}ms wall · ${stage}ms stages` : `${wall}ms`;
+}
 
 /**
  * Count gate/tool/edge/state/disabled/waived totals and FSA initial state.
@@ -159,7 +169,7 @@ export function mountKpiPane(ctx) {
   /** @type {any} */
   let sparkEl = null;
   const updateSpark = () => {
-    if (!vis || latencyRing.length < 2) return;
+    if (latencyRing.length < 2) return;
     const frame = latencyRing.toFrame();
     if (!sparkEl) {
       sparkEl = spark(frame, { chrome: false, interactive: false });
@@ -190,9 +200,20 @@ export function mountKpiPane(ctx) {
     const raw = String(ctx.scope.content ?? "");
     const sum = summarizeKpiCanon(raw);
 
+    const tagLimits =
+      ctx.scope.tagLimits && typeof ctx.scope.tagLimits === "object"
+        ? Object.entries(/** @type {Record<string, number>} */ (ctx.scope.tagLimits))
+        : [];
     cFsa.headEl.textContent = sum.initial;
     cFsa.valEl.textContent = `${sum.counts.edge ?? 0} edges`;
-    cFsa.subEl.textContent = `${sum.counts.state ?? 0} state`;
+    cFsa.subEl.textContent =
+      tagLimits.length > 0
+        ? `${sum.counts.state ?? 0} state · ${tagLimits.length} cap${tagLimits.length === 1 ? "" : "s"}`
+        : `${sum.counts.state ?? 0} state`;
+    cFsa.cardEl.title =
+      tagLimits.length > 0
+        ? `tag_limits: ${tagLimits.map(([k, v]) => `${k}=${v}`).join(", ")}`
+        : "";
 
     const lastCheck = /** @type {any} */ (ctx.scope.lastCheck);
     if (lastCheck) {
@@ -202,7 +223,10 @@ export function mountKpiPane(ctx) {
       cGates.headEl.textContent = failed > 0 ? "failing" : "healthy";
       cGates.headEl.className = `kpi-head-val ${failed > 0 ? "status-err" : "status-ok"}`;
       cGates.valEl.textContent = `${passed}✓ ${failed}✗`;
-      cGates.subEl.textContent = `${lastCheck.elapsedMs ?? 0}ms`;
+      cGates.subEl.textContent = formatCheckTiming(
+        lastCheck.elapsedMs ?? 0,
+        lastCheck.stageTotalMs ?? 0,
+      );
       cWaived.headEl.textContent = `${sum.disabled} off`;
       cWaived.valEl.textContent = String(waived);
       cWaived.subEl.textContent = "waived";

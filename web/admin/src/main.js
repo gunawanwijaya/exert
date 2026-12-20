@@ -215,6 +215,7 @@ async function boot() {
     activeFile: canon.file,
     workspace: canon.workspace ?? "",
     canonFiles: canon.files ?? [{ path: canon.file, content: canon.content }],
+    tagLimits: canon.tag_limits ?? {},
     savedContent: canon.content,
     content: canon.content,
     selectedLine: 0,
@@ -418,34 +419,59 @@ async function boot() {
     stage.scope.mcpArgs = JSON.stringify(checkArgs);
     stage.scope.mcpLatency = "…";
     stage.scope.mcpStatus = "running";
+    /** @param {unknown} err */
+    const fmtErr = (err) => {
+      if (err instanceof ExertClientError) {
+        return err.hint ? `${err.message} — ${err.hint}` : err.message;
+      }
+      return err instanceof Error ? err.message : String(err);
+    };
     const t0 = performance.now();
     await op({ key: "admin-check", signal: rootAc.signal }, async (o) => {
+      stage.scope._localCheckInFlight = true;
       try {
         const res = await client.runCheck(checkArgs, o.signal);
         const elapsedMs = performance.now() - t0;
         stage.scope.mcpLatency = `${elapsedMs.toFixed(1)} ms`;
         stage.scope.mcpStructuredText = JSON.stringify(res?.data ?? res, null, 2);
         stage.scope.mcpRawText = JSON.stringify(res, null, 2);
-        /** @type {Map<string, "pass" | "fail" | "waived">} */
+        /** @type {Map<string, "pass" | "fail" | "waived" | "running">} */
         const nextMap = new Map();
         if (res?.data) {
           for (const id of res.data.passed ?? []) nextMap.set(String(id), "pass");
           for (const id of res.data.waived ?? []) nextMap.set(String(id), "waived");
+          const wallMs = Number(res.data.elapsed_ms ?? 0);
+          const stageTotalMs = Number(res.data.stage_total_ms ?? 0);
           stage.scope.lastCheck = {
             passed: res.data.passed ?? [],
             waived: res.data.waived ?? [],
             failed: [],
-            elapsedMs: res.data.elapsed_ms ?? 0,
+            elapsedMs: wallMs,
+            stageTotalMs,
           };
+          const timingNote =
+            stageTotalMs > wallMs && wallMs > 0 ? ` · ${wallMs}ms/${stageTotalMs}ms` : "";
           stage.scope.statusKind = "ok";
-          stage.scope.statusNote = `check ok (${(res.data.passed ?? []).length}✓)`;
+          stage.scope.statusNote = `check ok (${(res.data.passed ?? []).length}✓${timingNote})`;
           stage.scope.mcpStatus = "ok";
         } else if (Array.isArray(res?.errors)) {
           const failedIds = res.errors.map((/** @type {any} */ e) => String(e.id ?? e.code));
+          const firstHint =
+            res.errors.find(
+              (/** @type {any} */ e) => typeof e?.hint === "string" && e.hint.length > 0,
+            )?.hint ?? "";
           for (const id of failedIds) nextMap.set(id, "fail");
-          stage.scope.lastCheck = { passed: [], waived: [], failed: failedIds, elapsedMs: 0 };
+          stage.scope.lastCheck = {
+            passed: [],
+            waived: [],
+            failed: failedIds,
+            elapsedMs: 0,
+            stageTotalMs: 0,
+          };
           stage.scope.statusKind = "error";
-          stage.scope.statusNote = `check failed (${failedIds.length}✗)`;
+          stage.scope.statusNote = firstHint
+            ? `check failed (${failedIds.length}✗) — ${firstHint}`
+            : `check failed (${failedIds.length}✗)`;
           stage.scope.mcpStatus = "error";
           stage.scope.setActiveTab?.("sim");
         }
@@ -463,8 +489,10 @@ async function boot() {
         stage.scope.mcpStructuredText = JSON.stringify(errPayload, null, 2);
         stage.scope.mcpRawText = JSON.stringify(errPayload, null, 2);
         stage.scope.statusKind = "error";
-        stage.scope.statusNote = err instanceof Error ? err.message : String(err);
+        stage.scope.statusNote = fmtErr(err);
         stage.scope.setActiveTab?.("sim");
+      } finally {
+        stage.scope._localCheckInFlight = false;
       }
     });
   };
@@ -499,7 +527,12 @@ async function boot() {
             await stage.scope.refreshOtel();
           } catch (err) {
             stage.scope.statusKind = "error";
-            stage.scope.statusNote = err instanceof Error ? err.message : String(err);
+            stage.scope.statusNote =
+              err instanceof ExertClientError && err.hint
+                ? `${err.message} — ${err.hint}`
+                : err instanceof Error
+                  ? err.message
+                  : String(err);
           }
         });
       },
@@ -521,6 +554,7 @@ async function boot() {
             csrfToken = fresh.csrf || csrfToken;
             stage.scope.fingerprint = fresh.fingerprint;
             stage.scope.canonFiles = fresh.files;
+            stage.scope.tagLimits = fresh.tag_limits ?? {};
             const cur =
               fresh.files.find((f) => f.path === stage.scope.activeFile) ?? fresh.files[0];
             if (cur) {
@@ -534,7 +568,12 @@ async function boot() {
             await stage.scope.refreshOtel();
           } catch (err) {
             stage.scope.statusKind = "error";
-            stage.scope.statusNote = err instanceof Error ? err.message : String(err);
+            stage.scope.statusNote =
+              err instanceof ExertClientError && err.hint
+                ? `${err.message} — ${err.hint}`
+                : err instanceof Error
+                  ? err.message
+                  : String(err);
           }
         });
       },
@@ -668,6 +707,7 @@ async function boot() {
 
       statusPill.className = `status-pill is-${state}`;
       statusPill.setAttribute("data-state", state);
+      statusPill.title = label;
       statusPill.replaceChildren(lmn("span", { class: "icon-slot" }, [icon(icName)]), label);
       const wsTitle = String(stage.scope.workspace ?? "").trim();
       const rawFile = String(stage.scope.activeFile ?? ".exert.jsonl");
@@ -715,6 +755,53 @@ async function boot() {
     es.addEventListener("canon", (ev) => {
       sseErrors = 0;
       sseStream.push(/** @type {MessageEvent} */ (ev).data);
+    });
+    es.addEventListener("run", (ev) => {
+      sseErrors = 0;
+      stage.scope.sseHealth = "live";
+      let msg;
+      try {
+        msg = JSON.parse(String(/** @type {MessageEvent} */ (ev).data ?? "{}"));
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg !== "object") return;
+      if (msg.kind === "run_start") {
+        stage.scope.gateStatus = new Map();
+        stage.scope.statusKind = "running";
+        stage.scope.statusNote =
+          typeof msg.total === "number" ? `running 0/${msg.total}…` : "running…";
+      } else if (msg.kind === "node_start" && typeof msg.id === "string") {
+        const next = new Map(stage.scope.gateStatus);
+        next.set(msg.id, "running");
+        stage.scope.gateStatus = next;
+        if (typeof msg.total === "number" && typeof msg.done === "number") {
+          stage.scope.statusKind = "running";
+          stage.scope.statusNote = `running ${msg.id} (${msg.done}/${msg.total})`;
+        }
+      } else if (msg.kind === "node_done" && typeof msg.id === "string") {
+        const next = new Map(stage.scope.gateStatus);
+        next.set(msg.id, msg.ok ? "pass" : "fail");
+        stage.scope.gateStatus = next;
+        if (typeof msg.total === "number" && typeof msg.done === "number") {
+          stage.scope.statusNote = `${msg.ok ? "✓" : "✗"} ${msg.id} (${msg.done}/${msg.total})`;
+        }
+      } else if (msg.kind === "run_done") {
+        let hadRunning = false;
+        const next = new Map(stage.scope.gateStatus);
+        for (const [k, v] of next) {
+          if (v === "running") {
+            next.delete(k);
+            hadRunning = true;
+          }
+        }
+        if (hadRunning) stage.scope.gateStatus = next;
+        if (!stage.scope._localCheckInFlight && stage.scope.statusKind === "running") {
+          stage.scope.statusKind = "ok";
+          stage.scope.statusNote = "check done";
+        }
+        void stage.scope.refreshOtel();
+      }
     });
     es.addEventListener("error", () => {
       sseErrors += 1;

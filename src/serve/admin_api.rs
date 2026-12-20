@@ -3,7 +3,7 @@
 use crate::bitset::{FilterExpr, TagAxisKind};
 use crate::fsa::Session;
 use crate::model::{Envelope, ExertError};
-use crate::runner::{resolve_jobs, run_session_traced};
+use crate::runner::{RunEvent, resolve_jobs, run_session_traced, run_session_traced_observed};
 use crate::serve::session::SessionHub;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -411,6 +411,7 @@ fn handle_get_canon(hub: &SessionHub) -> ApiResp {
         "files": files,
         "records": records,
         "tag_axes": tag_axes,
+        "tag_limits": canon.tag_limits,
         "workspace": fs::canonicalize(hub.root_dir())
                     .ok()
                     .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
@@ -443,7 +444,18 @@ fn handle_check(hub: &SessionHub, body: &str) -> ApiResp {
         Err(e) => return ApiResp::err(422, vec![e]),
     };
     let sess = Session::check_filtered(hub.canon_snapshot(), req.targets, &filters, req.facts);
-    let env = run_session_traced(sess, jobs, None, &hub.otel);
+    let empty_limits = BTreeMap::new();
+    let mut on_event = |ev: RunEvent| {
+        hub.push_run_event(&ev);
+    };
+    let env = run_session_traced_observed(
+        sess,
+        jobs,
+        &empty_limits,
+        None,
+        &hub.otel,
+        Some(&mut on_event),
+    );
     envelope_to_resp(env)
 }
 

@@ -109,7 +109,7 @@ pub(crate) fn build_ui_bundle(
     let raw = fs::metadata(&ui_path).map(|m| m.len()).unwrap_or(0);
     let gz = gzip_size(&ui_path);
     rows.push(format!(
-        "| `admin.min.html` (`web/admin/` + `lmnop@0.6.0`) | **`{}`** | `{}` | `<= {}` |",
+        "| `admin.min.html` (`web/admin/` + `lmnop@0.6.1`) | **`{}`** | `{}` | `<= {}` |",
         fmt_bytes(raw),
         fmt_bytes(gz),
         fmt_bytes(DEFAULT_ADMIN_BUDGET)

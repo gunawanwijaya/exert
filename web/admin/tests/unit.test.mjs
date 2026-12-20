@@ -155,13 +155,19 @@ describe("admin/src_graph lmnop/davis/da/topology layout & spotlight", () => {
   });
 });
 
-describe("admin/client contextual error handling", () => {
-  it("wraps HTTP error envelopes in ExertClientError with method, path, status, and code", async () => {
+describe("admin/client contextual error handling & Phase B telemetry", () => {
+  it("wraps HTTP error envelopes in ExertClientError with method, path, status, code, and hint", async () => {
     const origFetch = globalThis.fetch;
     globalThis.fetch = async () =>
       new Response(
         JSON.stringify({
-          errors: [{ code: "E_STALE_FINGERPRINT", msg: ["stale fp"] }],
+          errors: [
+            {
+              code: "E_STALE_FINGERPRINT",
+              msg: ["stale fp"],
+              hint: "reload canon and retry save",
+            },
+          ],
         }),
         { status: 409, headers: { "Content-Type": "application/json" } },
       );
@@ -175,11 +181,33 @@ describe("admin/client contextual error handling", () => {
           assert.equal(err.code, "E_STALE_FINGERPRINT");
           assert.equal(err.method, "POST");
           assert.equal(err.path, "/admin/save");
+          assert.equal(err.hint, "reload canon and retry save");
           return true;
         },
       );
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it("formats wall vs parallel stage timing and applies is-running graph class", async () => {
+    const { formatCheckTiming } = await import("../src/panes/kpi.js");
+    assert.equal(formatCheckTiming(420, 1200), "420ms wall · 1200ms stages");
+    assert.equal(formatCheckTiming(420, 420), "420ms");
+    assert.equal(formatCheckTiming(0, 0), "0ms");
+
+    const idx = indexCanonGraph('{"kind":"gate","id":"g.live","cmd":["true"]}\n');
+    const built = buildGraphLayout(idx, {
+      gateStatus: new Map([["g.live", "running"]]),
+    });
+    const node = built.layout.nodes.find((n) => n.label === "g.live");
+    assert.ok(node, "expected g.live graph node");
+    assert.ok(String(node.class ?? "").includes("is-running"));
+  });
+
+  it("keeps workbench.js free of literal NUL bytes", async () => {
+    const fs = await import("node:fs");
+    const raw = fs.readFileSync(new URL("../src/panes/workbench.js", import.meta.url));
+    assert.equal(raw.includes(0), false, "workbench.js must not contain raw 0x00 bytes");
   });
 });

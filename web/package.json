@@ -10,7 +10,7 @@
     "bench": "node --test admin/tests/bench.test.mjs"
   },
   "dependencies": {
-    "lmnop": "^0.6.0"
+    "lmnop": "^0.6.1"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.0.0",

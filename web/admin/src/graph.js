@@ -370,7 +370,7 @@ function reduceTransitiveGateEdges(edges) {
  * @param {{
  *   layer?: "all" | "fsa" | "dag" | "rbac",
  *   activeTags?: Map<string, Set<string>>,
- *   gateStatus?: Map<string, "pass" | "fail" | "waived">,
+ *   gateStatus?: Map<string, "pass" | "fail" | "waived" | "running">,
  *   selectedKey?: string | null,
  *   includeOrphans?: boolean,
  *   transitiveReduce?: boolean,

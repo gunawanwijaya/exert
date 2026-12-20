@@ -6,7 +6,7 @@
 export class ExertClientError extends Error {
   /**
    * @param {string} message
-   * @param {{ status: number, code: string, method: string, path: string, errors?: Array<{ code: string, id?: string | null, msg: string[], detail?: unknown }> }} ctx
+   * @param {{ status: number, code: string, method: string, path: string, hint?: string | null, errors?: Array<{ code: string, id?: string | null, msg: string[], hint?: string | null, detail?: unknown }> }} ctx
    */
   constructor(message, ctx) {
     super(message);
@@ -16,6 +16,9 @@ export class ExertClientError extends Error {
     this.method = ctx.method;
     this.path = ctx.path;
     this.errors = ctx.errors ?? [];
+    const firstHint =
+      this.errors.find((e) => typeof e.hint === "string" && e.hint.length > 0)?.hint ?? null;
+    this.hint = typeof ctx.hint === "string" && ctx.hint.length > 0 ? ctx.hint : firstHint;
   }
 }
 
@@ -37,6 +40,7 @@ export class ExertClientError extends Error {
  *   files: Array<{ path: string, content: string }>,
  *   records: Array<{ file: string, line: number, record: Record<string, unknown> }>,
  *   tag_axes: Record<string, { mode: "mutex" | "set", values: string[] }>,
+ *   tag_limits?: Record<string, number>,
  *   csrf: string,
  * }} AdminCanonData
  *
@@ -110,6 +114,7 @@ export function createClient(getCsrf) {
         code: typeof first?.code === "string" ? first.code : `HTTP_${res.status}`,
         method,
         path,
+        hint: typeof first?.hint === "string" ? first.hint : null,
         errors: errs,
       });
     }

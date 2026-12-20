@@ -106,7 +106,7 @@
     "/admin/canon": {
       "get": {
         "operationId": "getCanon",
-        "summary": "Return loaded canon files, parsed records, tag axes, and fingerprint.",
+        "summary": "Return loaded canon files, parsed records, tag axes, tag_limits, and fingerprint.",
         "security": [{ "cookieAuth": [] }],
         "responses": {
           "200": { "description": "Compiled canon snapshot" },
@@ -281,7 +281,7 @@
     "/admin/sse": {
       "get": {
         "operationId": "streamAdminSse",
-        "summary": "Stream live OTel signals and canon fingerprint reload events over SSE.",
+        "summary": "Stream live OTel signals, check run node progress, and canon reload events over SSE.",
         "security": [{ "cookieAuth": [] }],
         "parameters": [
           {
@@ -289,10 +289,16 @@
             "in": "query",
             "required": false,
             "schema": { "type": "integer", "minimum": 0 }
+          },
+          {
+            "name": "after_run_seq",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 0 }
           }
         ],
         "responses": {
-          "200": { "description": "text/event-stream OTel and canon updates" },
+          "200": { "description": "text/event-stream OTel, live run progress (event: run), and canon updates" },
           "401": { "description": "Unauthenticated" },
           "403": { "description": "Missing admin:read permission" },
           "503": { "description": "SSE stream limit reached" }

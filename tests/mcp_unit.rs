@@ -1378,15 +1378,34 @@ fn positive_and_negative_admin_openapi_contract_and_auth() {
     assert_eq!(otel_code, 200);
     assert!(otel_body.contains("exec.node.g.ok"));
 
+    let (canon_check_code, _, canon_check_body) = http_call(
+        port,
+        "GET",
+        "/admin/canon",
+        &[("Cookie", &admin_cookie)],
+        "",
+    );
+    assert_eq!(canon_check_code, 200);
+    assert!(
+        canon_check_body.contains(r#""tag_limits""#),
+        "expected tag_limits in /admin/canon: {canon_check_body}"
+    );
+
     let (sse_code, _, sse_body) = http_call(
         port,
         "GET",
-        "/admin/sse?after_seq=0&oneshot=1",
+        "/admin/sse?after_seq=0&after_run_seq=0&oneshot=1",
         &[("Cookie", &admin_cookie)],
         "",
     );
     assert_eq!(sse_code, 200);
     assert!(sse_body.contains("event: otel"));
+    assert!(
+        sse_body.contains("event: run"),
+        "expected event: run in {sse_body}"
+    );
+    assert!(sse_body.contains(r#""kind":"node_start""#));
+    assert!(sse_body.contains(r#""kind":"node_done""#));
 
     // 6c. Agent with mcp:call:exert_* cannot invoke raw effect tool t.secret_eff directly
     let call_raw = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"t.secret_eff","arguments":{}}}"#;
@@ -1712,4 +1731,78 @@ fn positive_and_negative_admin_fs_sandbox_and_mode_bits() {
     assert!(body_abs.contains("E_FS_OUTSIDE_ROOT"));
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn session_hub_run_ring_condvar_and_eviction() {
+    let tmp = std::env::temp_dir().join(format!(
+        "exert_run_ring_test_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp).expect("mkdir tmp");
+    let canon_path = tmp.join(".exert.jsonl");
+    std::fs::write(
+        &canon_path,
+        "{\"kind\":\"gate\",\"id\":\"g.one\",\"cmd\":[\"true\"]}\n",
+    )
+    .expect("write canon");
+
+    let hub = exert::serve::session::SessionHub::open(vec![canon_path.display().to_string()])
+        .expect("open hub");
+
+    assert_eq!(hub.latest_run_seq(), 0);
+    assert!(hub.run_events_since(0).is_empty());
+
+    // 1. Timeout path when no event arrives yet
+    hub.wait_run_events(0, std::time::Duration::from_millis(5));
+    assert_eq!(hub.latest_run_seq(), 0);
+
+    // 2. Cross-thread Condvar wakeup on Heartbeat push
+    let hub_bg = std::sync::Arc::clone(&hub);
+    let handle = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        hub_bg.push_run_event(&exert::runner::RunEvent::Heartbeat {
+            elapsed_ms: 15,
+            done: 0,
+            total: Some(1),
+            active: Vec::new(),
+            waiting: 1,
+        });
+    });
+
+    let t0 = std::time::Instant::now();
+    hub.wait_run_events(0, std::time::Duration::from_secs(2));
+    assert!(
+        t0.elapsed() < std::time::Duration::from_secs(1),
+        "Condvar wakeup took too long: {:?}",
+        t0.elapsed()
+    );
+    handle.join().expect("join bg pusher");
+
+    assert_eq!(hub.latest_run_seq(), 1);
+    let evs = hub.run_events_since(0);
+    assert_eq!(evs.len(), 1);
+    assert!(evs[0].1.contains(r#""kind":"heartbeat""#));
+
+    // 3. Immediate fast-path return when ring is already ahead of after_seq
+    hub.wait_run_events(0, std::time::Duration::from_secs(2));
+
+    // 4. Bounded eviction beyond MAX_SSE_REPLAY (256)
+    for _ in 0..270 {
+        hub.push_run_event(&exert::runner::RunEvent::RunStart {
+            total: Some(1),
+            max_workers: 1,
+        });
+    }
+    assert_eq!(hub.latest_run_seq(), 271);
+    let retained = hub.run_events_since(0);
+    assert_eq!(retained.len(), 256);
+    assert_eq!(retained[0].0, 16);
+    assert_eq!(retained[255].0, 271);
+
+    let _ = std::fs::remove_dir_all(&tmp);
 }

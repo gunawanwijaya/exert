@@ -501,16 +501,23 @@ fn handle_admin_sse(hub: &SessionHub, stream: &mut TcpStream, req: &HttpReq, act
         .or_else(|| req.headers.get("last-event-id").cloned())
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or_else(|| hub.otel.stats().last_seq);
+    let mut last_run_seq = query_param(&req.query, "after_run_seq")
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or_else(|| hub.latest_run_seq());
     let mut last_fp = hub.canon_snapshot().fingerprint;
 
     let oneshot = query_param(&req.query, "oneshot").is_some_and(|v| v == "1" || v == "true");
-    let max_ticks = if oneshot { 1 } else { 240 };
     if !oneshot && (stream.write_all(b"retry: 1000\n: ok\n\n").is_err() || stream.flush().is_err())
     {
         return;
     }
 
-    for tick in 0..max_ticks {
+    let started = std::time::Instant::now();
+    let mut last_keepalive = started;
+    let max_window = Duration::from_secs(60);
+
+    loop {
+        let mut wrote_event = false;
         let signals = hub.otel.signals_since(last_seq);
         for sig in signals {
             let seq = match &sig {
@@ -523,6 +530,15 @@ fn handle_admin_sse(hub: &SessionHub, stream: &mut TcpStream, req: &HttpReq, act
             if write!(stream, "id: {seq}\nevent: otel\ndata: {data}\n\n").is_err() {
                 return;
             }
+            wrote_event = true;
+        }
+        let run_events = hub.run_events_since(last_run_seq);
+        for (rseq, data) in run_events {
+            last_run_seq = last_run_seq.max(rseq);
+            if write!(stream, "event: run\ndata: {data}\n\n").is_err() {
+                return;
+            }
+            wrote_event = true;
         }
         let curr_fp = hub.canon_snapshot().fingerprint;
         if curr_fp != last_fp {
@@ -531,16 +547,23 @@ fn handle_admin_sse(hub: &SessionHub, stream: &mut TcpStream, req: &HttpReq, act
             if write!(stream, "event: canon\ndata: {ev}\n\n").is_err() {
                 return;
             }
-        } else if tick % 10 == 0 && write!(stream, ": keepalive\n\n").is_err() {
-            return;
+            wrote_event = true;
+        }
+        if wrote_event {
+            last_keepalive = std::time::Instant::now();
+        } else if last_keepalive.elapsed() >= Duration::from_millis(2500) {
+            last_keepalive = std::time::Instant::now();
+            if write!(stream, ": keepalive\n\n").is_err() {
+                return;
+            }
         }
         if stream.flush().is_err() {
             return;
         }
-        if oneshot {
+        if oneshot || started.elapsed() >= max_window {
             break;
         }
-        thread::sleep(Duration::from_millis(250));
+        hub.wait_run_events(last_run_seq, Duration::from_millis(250));
     }
 
     let _ = Envelope::ok(json!(true));

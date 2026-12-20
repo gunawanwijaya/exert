@@ -3,6 +3,7 @@
 use crate::canon::{Canon, SourceDoc, stage_disabled_row};
 use crate::model::ExertError;
 use crate::otel::{KeyValue, OtelHub, SeverityNumber};
+use crate::runner::RunEvent;
 use crate::serve::auth::{
     actor_allows, actor_allows_probe, actor_allows_step, actor_allows_tool, generate_session_key,
     now_unix_secs, sign_session, to_hex, verify_password, verify_session, verify_token,
@@ -14,10 +15,16 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::time::Duration;
 
 const SESSION_TTL_SECS: u64 = 12 * 3600;
 const MAX_SSE_REPLAY: usize = 256;
+
+struct RunRing {
+    next_seq: u64,
+    events: VecDeque<(u64, String)>,
+}
 
 /// RFC 5424 / MCP logging severity levels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -127,6 +134,8 @@ pub struct SessionHub {
     cancels: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
     sse_events: Mutex<VecDeque<(u64, String)>>,
     next_event_id: AtomicU64,
+    run_ring: Mutex<RunRing>,
+    run_notify: Condvar,
 }
 
 impl SessionHub {
@@ -214,6 +223,11 @@ impl SessionHub {
             cancels: Mutex::new(BTreeMap::new()),
             sse_events: Mutex::new(VecDeque::with_capacity(MAX_SSE_REPLAY)),
             next_event_id: AtomicU64::new(1),
+            run_ring: Mutex::new(RunRing {
+                next_seq: 0,
+                events: VecDeque::with_capacity(MAX_SSE_REPLAY),
+            }),
+            run_notify: Condvar::new(),
         }))
     }
 
@@ -548,5 +562,93 @@ impl SessionHub {
             .filter(|(id, _)| *id > after_id)
             .cloned()
             .collect()
+    }
+
+    /// Returns the latest monotonic sequence number in the bounded live run-event ring.
+    pub fn latest_run_seq(&self) -> u64 {
+        self.run_ring.lock().expect("run_ring lock").next_seq
+    }
+
+    /// Appends a live [`RunEvent`] into the bounded `/admin/sse` ring and wakes waiting streams.
+    pub fn push_run_event(&self, ev: &RunEvent) -> u64 {
+        let payload = match ev {
+            RunEvent::RunStart { total, max_workers } => json!({
+                "kind": "run_start",
+                "total": total,
+                "max_workers": max_workers,
+            }),
+            RunEvent::NodeStart {
+                id, done, total, ..
+            } => json!({
+                "kind": "node_start",
+                "id": id,
+                "done": done,
+                "total": total,
+            }),
+            RunEvent::NodeDone {
+                id,
+                ok,
+                elapsed_ms,
+                done,
+                total,
+                ..
+            } => json!({
+                "kind": "node_done",
+                "id": id,
+                "ok": ok,
+                "elapsed_ms": elapsed_ms,
+                "done": done,
+                "total": total,
+            }),
+            RunEvent::Heartbeat {
+                elapsed_ms,
+                done,
+                total,
+                waiting,
+                ..
+            } => json!({
+                "kind": "heartbeat",
+                "elapsed_ms": elapsed_ms,
+                "done": done,
+                "total": total,
+                "waiting": waiting,
+            }),
+            RunEvent::RunDone { .. } => json!({
+                "kind": "run_done",
+            }),
+        };
+        let mut ring = self.run_ring.lock().expect("run_ring lock");
+        ring.next_seq = ring.next_seq.saturating_add(1);
+        let seq = ring.next_seq;
+        if ring.events.len() >= MAX_SSE_REPLAY {
+            ring.events.pop_front();
+        }
+        ring.events.push_back((seq, payload.to_string()));
+        drop(ring);
+        self.run_notify.notify_all();
+        seq
+    }
+
+    /// Returns buffered `(seq, json)` live run events with `seq > after_seq`.
+    pub fn run_events_since(&self, after_seq: u64) -> Vec<(u64, String)> {
+        self.run_ring
+            .lock()
+            .expect("run_ring lock")
+            .events
+            .iter()
+            .filter(|(seq, _)| *seq > after_seq)
+            .cloned()
+            .collect()
+    }
+
+    /// Waits up to `timeout` for a new run event (`seq > after_seq`) to arrive.
+    pub fn wait_run_events(&self, after_seq: u64, timeout: Duration) {
+        let ring = self.run_ring.lock().expect("run_ring lock");
+        if ring.next_seq > after_seq {
+            return;
+        }
+        let _ = self
+            .run_notify
+            .wait_timeout_while(ring, timeout, |r| r.next_seq <= after_seq);
     }
 }

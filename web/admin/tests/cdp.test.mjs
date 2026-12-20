@@ -77,7 +77,7 @@ async function waitForCdpPage(port, timeoutMs = 25_000, proc = null) {
   throw new Error(`Timed out waiting for CDP page target at ${url}`);
 }
 
-describe("admin lmnop@0.6.0 headless CDP verification (fail-closed)", () => {
+describe("admin lmnop@0.6.1 headless CDP verification (fail-closed)", () => {
   it("verifies release drop-in admin.min.html, 6 KPIs, OTel tab, default Okabe-Ito CVD palette, synced records sash, meta row, Files tab, (n)/(m) graph ports, FSA, MCP & 0 browser errors", {
     timeout: 60_000,
   }, async () => {
@@ -165,7 +165,7 @@ describe("admin lmnop@0.6.0 headless CDP verification (fail-closed)", () => {
         kind: "decision",
         id: "adr.cdp",
         title: "v0.6.0 CDP fixture",
-        reason: "Verify lmnop@0.6.0 Layar + Davis + OTel workbench",
+        reason: "Verify lmnop@0.6.1 Layar + Davis + OTel workbench",
         tags: { scope: "arch" },
       },
     ];

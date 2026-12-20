@@ -183,6 +183,7 @@ fn run_traced_with_progress(
 ) -> Value {
     let empty_limits = BTreeMap::new();
     let mut on_event = |ev: RunEvent| {
+        hub.push_run_event(&ev);
         let Some(tok) = progress_token else { return };
         match ev {
             RunEvent::RunStart { total, .. } => {
@@ -263,14 +264,13 @@ fn run_traced_with_progress(
             RunEvent::NodeStart { .. } | RunEvent::RunDone { .. } => {}
         }
     };
-    let obs = progress_token.map(|_| &mut on_event as &mut dyn FnMut(RunEvent));
     wrap_envelope(run_session_traced_observed(
         sess,
         jobs,
         &empty_limits,
         cancel,
         &hub.otel,
-        obs,
+        Some(&mut on_event),
     ))
 }
 
