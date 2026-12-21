@@ -127,6 +127,7 @@ pub struct SessionHub {
     raw_files: RwLock<Vec<(String, String)>>,
     root_dir: PathBuf,
     env_path: PathBuf,
+    explicit_env: bool,
     env_store: RwLock<EnvStore>,
     upstreams: RwLock<UpstreamPool>,
     log_levels: Mutex<BTreeMap<String, LogLevel>>,
@@ -191,7 +192,23 @@ impl SessionHub {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."))
             .to_path_buf();
+        let explicit_env = env_file.is_some();
         let env_path = env_file.unwrap_or_else(|| root_dir.join(".exert.env"));
+        if explicit_env && canon.actors.is_empty() {
+            return Err(vec![
+                ExertError::new(
+                    "E_AUTH_INIT",
+                    Some(env_path.display().to_string()),
+                    format!(
+                        "explicit --env-file '{}' supplied, but canon declares zero actors; refusing silent anonymous mode",
+                        env_path.display()
+                    ),
+                )
+                .with_hint(
+                    "declare at least one active 'actor' row (with token_env or kdf_env) or omit --env-file",
+                ),
+            ]);
+        }
         let env_store = EnvStore::load_for_canon(&env_path, &canon)?;
         let upstreams = UpstreamPool::from_canon(&canon);
 
@@ -216,6 +233,7 @@ impl SessionHub {
             raw_files: RwLock::new(raw_files),
             root_dir,
             env_path,
+            explicit_env,
             env_store: RwLock::new(env_store),
             upstreams: RwLock::new(upstreams),
             log_levels: Mutex::new(BTreeMap::new()),
@@ -246,16 +264,16 @@ impl SessionHub {
         &self.root_dir
     }
 
-    /// Returns `true` when at least one active `actor` is declared in the canon.
+    /// Returns `true` when at least one `actor` is declared in the canon or `--env-file` was explicitly supplied.
     pub fn auth_enabled(&self) -> bool {
-        !self.canon.read().expect("canon read").actors.is_empty()
+        self.explicit_env || !self.canon.read().expect("canon read").actors.is_empty()
     }
 
     /// Checks whether `actor` (or anonymous when auth is disabled) is permitted to perform `action`.
     pub fn allows_actor(&self, actor: Option<&str>, action: &str) -> bool {
         let canon = self.canon.read().expect("canon read");
         if canon.actors.is_empty() {
-            return true;
+            return !self.explicit_env;
         }
         actor.is_some_and(|a| actor_allows(&canon, a, action))
     }
@@ -263,19 +281,28 @@ impl SessionHub {
     /// Checks whether `actor` may invoke MCP tool `tool` (`mcp:call:<tool>`).
     pub fn allows_tool(&self, actor: Option<&str>, tool: &str) -> bool {
         let canon = self.canon.read().expect("canon read");
-        canon.actors.is_empty() || actor.is_some_and(|a| actor_allows_tool(&canon, a, tool))
+        if canon.actors.is_empty() {
+            return !self.explicit_env;
+        }
+        actor.is_some_and(|a| actor_allows_tool(&canon, a, tool))
     }
 
     /// Checks whether `actor` may probe FSA `state` (`probe:<state>`).
     pub fn allows_probe(&self, actor: Option<&str>, state: &str) -> bool {
         let canon = self.canon.read().expect("canon read");
-        canon.actors.is_empty() || actor.is_some_and(|a| actor_allows_probe(&canon, a, state))
+        if canon.actors.is_empty() {
+            return !self.explicit_env;
+        }
+        actor.is_some_and(|a| actor_allows_probe(&canon, a, state))
     }
 
     /// Checks whether `actor` may step FSA `(state, event)` (`step:<state>:<event>`).
     pub fn allows_step(&self, actor: Option<&str>, state: &str, event: &str) -> bool {
         let canon = self.canon.read().expect("canon read");
-        canon.actors.is_empty() || actor.is_some_and(|a| actor_allows_step(&canon, a, state, event))
+        if canon.actors.is_empty() {
+            return !self.explicit_env;
+        }
+        actor.is_some_and(|a| actor_allows_step(&canon, a, state, event))
     }
 
     /// Verifies human `actor_id` + `password` via Argon2id and returns `(signed_cookie, roles)`.

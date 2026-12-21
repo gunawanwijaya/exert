@@ -68,9 +68,9 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- bench-exert-core.md -->
 | Workload | Throughput | Elapsed | Detail |
 | :--- | ---: | ---: | :--- |
-| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `150 runs/s` | `332.75 ms` | `fp=5bcdb061` |
-| 2. Two-phase FSA step (2000 transitions) | `41,856 steps/s` | `47.78 ms` | `gates+effects=2` |
-| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `64 queries/s` | `3137.67 ms` | `SmallBitSet` |
+| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `153 runs/s` | `326.62 ms` | `fp=5bcdb061` |
+| 2. Two-phase FSA step (2000 transitions) | `42,778 steps/s` | `46.75 ms` | `gates+effects=2` |
+| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `59 queries/s` | `3414.92 ms` | `SmallBitSet` |
 <!-- /bench-exert-core.md -->
 
 ## 4. Core Unit, Fuzz & Concurrency Matrix (`unit-exert-core.md`)
@@ -136,6 +136,8 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `mcp_unit` | Positive | `positive_and_negative_cli_auth_subcommands` |
 | `mcp_unit` | Positive | `positive_and_negative_admin_fs_sandbox_and_mode_bits` |
 | `mcp_unit` | Positive | `session_hub_run_ring_condvar_and_eviction` |
+| `mcp_unit` | Positive | `positive_and_negative_mcp_explicit_env_file_fails_closed` |
+| `mcp_unit` | Positive | `positive_mcp_tool_result_does_not_duplicate_full_json_payload` |
 | `conv_unit` | Positive | `positive_bpmn_roundtrip_and_cross_format_to_asl` |
 | `conv_unit` | Positive | `positive_dmn_roundtrip_preserves_hit_order_priority` |
 | `conv_unit` | Positive | `positive_cmmn_roundtrip_preserves_sentries_and_plan_items` |

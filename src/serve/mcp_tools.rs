@@ -158,12 +158,60 @@ fn extract_string_list(args: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn summarize_envelope(env: &Envelope) -> String {
+    match env {
+        Envelope::Errors { errors } => match errors.first() {
+            Some(e) => format!("error: {} ({} total)", e.code, errors.len()),
+            None => String::from("error"),
+        },
+        Envelope::Data { data } => {
+            if let Some(passed) = data.get("passed").and_then(Value::as_array) {
+                let waived = data
+                    .get("waived")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                let ms = data
+                    .get("elapsed_ms")
+                    .or_else(|| data.get("stage_total_ms"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                return format!("ok ({} passed, {waived} waived, {ms}ms)", passed.len());
+            }
+            if let Some(passable) = data.get("passable").and_then(Value::as_array) {
+                let blocked = data
+                    .get("blocked")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                return format!("ok ({} passable, {blocked} blocked)", passable.len());
+            }
+            if let Some(to) = data.get("to").and_then(Value::as_str) {
+                let status = if data.get("faulted").and_then(Value::as_bool) == Some(true) {
+                    "faulted"
+                } else {
+                    "ok"
+                };
+                return format!("{status} (to={to})");
+            }
+            if let Some(total) = data.get("total").and_then(Value::as_u64) {
+                return format!("ok ({total} total)");
+            }
+            if let Some(valid) = data.get("valid").and_then(Value::as_bool) {
+                return format!("ok (valid={valid})");
+            }
+            if let Some(staged) = data.get("staged").and_then(Value::as_u64) {
+                return format!("ok ({staged} staged)");
+            }
+            String::from("ok")
+        }
+    }
+}
+
 fn wrap_envelope(env: Envelope) -> Value {
     let is_error = !env.is_ok();
+    let summary = summarize_envelope(&env);
     let structured = serde_json::to_value(&env).unwrap_or_else(|_| json!({}));
-    let text = serde_json::to_string(&structured).unwrap_or_default();
     json!({
-        "content": [{ "type": "text", "text": text }],
+        "content": [{ "type": "text", "text": summary }],
         "structuredContent": structured,
         "isError": is_error
     })

@@ -316,7 +316,11 @@ fn handle_conn(hub: &SessionHub, mut stream: TcpStream) {
 }
 
 fn handle_mcp_http(hub: &SessionHub, stream: &mut TcpStream, req: &HttpReq, actor: Option<&str>) {
-    if hub.auth_enabled() && actor.is_none() {
+    let has_auth_header = req
+        .headers
+        .get("authorization")
+        .is_some_and(|v| !v.trim().is_empty());
+    if (hub.auth_enabled() || has_auth_header) && actor.is_none() {
         let _ = write_api_resp(
             stream,
             &ApiResp::err_one(401, "E_UNAUTHENTICATED", "authentication required for /mcp"),

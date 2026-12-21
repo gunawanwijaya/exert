@@ -1806,3 +1806,186 @@ fn session_hub_run_ring_condvar_and_eviction() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn positive_and_negative_mcp_explicit_env_file_fails_closed() {
+    use exert::serve::auth::generate_agent_token;
+    use exert::serve::env_store::upsert_env_file;
+    use exert::serve::{ServeConfig, run_serve};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    fn post_mcp(addr: std::net::SocketAddr, auth: Option<&str>, body: &str) -> (u16, String) {
+        let mut s = TcpStream::connect(addr).expect("connect");
+        let mut req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        if let Some(hdr) = auth {
+            req.push_str(&format!("Authorization: {hdr}\r\n"));
+        }
+        req.push_str("\r\n");
+        req.push_str(body);
+        s.write_all(req.as_bytes()).expect("write");
+        let mut raw = String::new();
+        s.read_to_string(&mut raw).expect("read");
+        let (head, resp_body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+        let code = head
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|c| c.parse::<u16>().ok())
+            .unwrap_or(0);
+        (code, resp_body.to_string())
+    }
+
+    // 1. Explicit --env-file with zero canon actors must fail closed at startup (never silently drop to anonymous).
+    let (dir_empty, file_empty) = temp_canon(
+        "explicit_env_empty",
+        "{\"kind\":\"gate\",\"id\":\"g1\",\"cmd\":[\"true\"]}\n",
+    );
+    let env_empty = dir_empty.join("custom.env");
+    upsert_env_file(&env_empty, "UNUSED_KEY", "value").expect("write env");
+    let err = match SessionHub::open_with_env(
+        vec![file_empty.display().to_string()],
+        Some(env_empty.clone()),
+    ) {
+        Ok(_) => panic!("expected E_AUTH_INIT when --env-file is supplied with zero actors"),
+        Err(errs) => errs,
+    };
+    assert!(
+        err.iter().any(|e| e.code == "E_AUTH_INIT"),
+        "expected E_AUTH_INIT, got {err:?}"
+    );
+    let _ = fs::remove_dir_all(&dir_empty);
+
+    // 2. Explicit --env-file with active actor enforces 401 E_UNAUTHENTICATED on unauthenticated/bad POST /mcp, 200 on valid Bearer.
+    let (dir_sec, file_sec) = temp_canon(
+        "explicit_env_sec",
+        "{\"kind\":\"gate\",\"id\":\"g1\",\"cmd\":[\"true\"]}\n\
+         {\"kind\":\"acl\",\"id\":\"r.agent\",\"allow\":[\"mcp:*\"]}\n\
+         {\"kind\":\"actor\",\"id\":\"bot\",\"roles\":[\"r.agent\"],\"token_env\":\"EXERT_TEST_BOT_SHA\"}\n",
+    );
+    let (tok, sha) = generate_agent_token();
+    let env_sec = dir_sec.join("custom.env");
+    upsert_env_file(&env_sec, "EXERT_TEST_BOT_SHA", &sha).expect("write token");
+
+    let probe = TcpListener::bind(("127.0.0.1", 0)).expect("ephemeral port");
+    let port = probe.local_addr().expect("addr").port();
+    drop(probe);
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+
+    let f_arg = file_sec.display().to_string();
+    let e_arg = env_sec.display().to_string();
+    thread::spawn(move || {
+        let _ = run_serve(ServeConfig {
+            files: vec![f_arg],
+            stdio: false,
+            http: true,
+            port: Some(port),
+            env_file: Some(e_arg),
+        });
+    });
+
+    for _ in 0..50 {
+        if TcpStream::connect(addr).is_ok() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    let init_req = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    let call_req = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"exert_check","arguments":{"targets":["g1"]}}}"#;
+
+    for body in [init_req, call_req] {
+        let (code, resp) = post_mcp(addr, None, body);
+        assert_eq!(code, 401, "unauthenticated POST /mcp must return 401");
+        assert!(
+            resp.contains("E_UNAUTHENTICATED"),
+            "expected E_UNAUTHENTICATED, got {resp}"
+        );
+
+        let (bad_code, bad_resp) = post_mcp(addr, Some("Bearer exert_tok_invalid"), body);
+        assert_eq!(bad_code, 401, "invalid bearer POST /mcp must return 401");
+        assert!(
+            bad_resp.contains("E_UNAUTHENTICATED"),
+            "expected E_UNAUTHENTICATED, got {bad_resp}"
+        );
+    }
+
+    let bearer = format!("Bearer {tok}");
+    let (ok_init, init_resp) = post_mcp(addr, Some(&bearer), init_req);
+    assert_eq!(ok_init, 200);
+    assert!(init_resp.contains("protocolVersion"));
+
+    let (ok_call, call_resp) = post_mcp(addr, Some(&bearer), call_req);
+    assert_eq!(ok_call, 200);
+    assert!(call_resp.contains("\"isError\":false"));
+
+    // 3. Anonymous loopback server still rejects explicit invalid Authorization header with 401.
+    let (dir_anon, file_anon) = temp_canon(
+        "anon_bad_bearer",
+        "{\"kind\":\"gate\",\"id\":\"g1\",\"cmd\":[\"true\"]}\n",
+    );
+    let anon_hub = SessionHub::open(vec![file_anon.display().to_string()]).expect("open anon");
+    let (anon_listener, anon_addr) = bind_http_listener(Some(0)).expect("bind anon");
+    thread::spawn(move || serve_http_loop(anon_hub, anon_listener));
+
+    let (anon_unauth, _) = post_mcp(anon_addr, None, init_req);
+    assert_eq!(anon_unauth, 200);
+    let (anon_bad, anon_bad_resp) = post_mcp(anon_addr, Some("Bearer bogus"), init_req);
+    assert_eq!(anon_bad, 401);
+    assert!(anon_bad_resp.contains("E_UNAUTHENTICATED"));
+
+    let _ = fs::remove_dir_all(&dir_sec);
+    let _ = fs::remove_dir_all(&dir_anon);
+}
+
+#[test]
+fn positive_mcp_tool_result_does_not_duplicate_full_json_payload() {
+    let (dir, file) = temp_canon(
+        "no_dup_payload",
+        "{\"kind\":\"gate\",\"id\":\"g1\",\"cmd\":[\"true\"],\"desc\":\"alpha gate\"}\n\
+         {\"kind\":\"gate\",\"id\":\"g2\",\"cmd\":[\"true\"],\"desc\":\"beta gate\"}\n\
+         {\"kind\":\"edge\",\"id\":\"e1\",\"from\":\"draft\",\"on\":\"go\",\"to\":\"done\",\"gates\":[\"g1\",\"g2\"]}\n",
+    );
+    let hub = SessionHub::open(vec![file.display().to_string()]).expect("open hub");
+
+    let cases = [
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exert_query","arguments":{"query":"gate"}}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"exert_check","arguments":{"targets":["g1","g2"]}}}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"exert_probe","arguments":{"state":"draft"}}}),
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"exert_step","arguments":{"state":"draft","event":"go","dry_run":true}}}),
+        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"exert_probe","arguments":{}}}),
+    ];
+
+    for req in cases {
+        let resp = dispatch_rpc(&hub, "s1", &req).response.expect("response");
+        let res = &resp["result"];
+        let content = res["content"].as_array().expect("content array");
+        assert_eq!(content.len(), 1, "expected single content block: {res}");
+        assert_eq!(content[0]["type"], "text");
+
+        let text = content[0]["text"].as_str().expect("content text");
+        assert!(!text.is_empty());
+        assert!(
+            !text.contains('\n'),
+            "summary must be single-line: {text:?}"
+        );
+
+        let structured_json =
+            serde_json::to_string(&res["structuredContent"]).expect("serialize structuredContent");
+        assert_ne!(
+            text, structured_json,
+            "content text must not duplicate full structuredContent JSON"
+        );
+        assert!(
+            text.len() < structured_json.len(),
+            "compact summary ({} bytes) must be smaller than structuredContent ({} bytes): {text:?}",
+            text.len(),
+            structured_json.len()
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
