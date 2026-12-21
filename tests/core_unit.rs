@@ -282,9 +282,9 @@ fn positive_and_negative_smallbitset_tags_and_filters() {
 
     // Valid lowercase tags + FilterExpr filtering
     let raw = r#"
-{"kind":"gate","id":"g.fast_rust","op":"ok","tags":{"speed":"fast","stack":["rust"]}}
-{"kind":"gate","id":"g.slow_both","op":"ok","tags":{"speed":"slow","stack":["rust","web"]}}
-{"kind":"tool","id":"t.fast_web","op":"ok","tags":{"speed":"fast","stack":["web"]}}
+{"kind":"gate","id":"g_fast_rust","op":"ok","tags":{"speed":"fast","stack":["rust"]}}
+{"kind":"gate","id":"g_slow_both","op":"ok","tags":{"speed":"slow","stack":["rust","web"]}}
+{"kind":"tool","id":"t_fast_web","op":"ok","tags":{"speed":"fast","stack":["web"]}}
 "#;
     let canon = Canon::parse_sources(&[SourceDoc {
         name: "tags.jsonl",
@@ -300,7 +300,7 @@ fn positive_and_negative_smallbitset_tags_and_filters() {
     let env = drive(
         Session::check_filtered(canon.clone(), vec![], &filters, BTreeMap::new()),
         |id, _, _| {
-            assert_eq!(id, "g.fast_rust");
+            assert_eq!(id, "g_fast_rust");
             Envelope::ok(json!(true))
         },
     );
@@ -314,7 +314,7 @@ fn positive_and_negative_smallbitset_tags_and_filters() {
     let env2 = drive(
         Session::check_filtered(canon, vec![], &tool_filters, BTreeMap::new()),
         |id, _, _| {
-            assert_eq!(id, "t.fast_web");
+            assert_eq!(id, "t_fast_web");
             Envelope::ok(json!(true))
         },
     );
@@ -485,7 +485,7 @@ fn positive_stage_disabled_row_forces_enabled_false_and_strips_waiver() {
 fn positive_relative_meta_root_resolution() {
     let raw = r#"
 {"kind":"meta","root":"../../apps/billing"}
-{"kind":"gate","id":"b.check","cmd":["echo","ok"]}
+{"kind":"gate","id":"b_check","cmd":["echo","ok"]}
 "#;
     let canon = Canon::parse_sources(&[SourceDoc {
         name: "rules/billing.jsonl",
@@ -493,7 +493,7 @@ fn positive_relative_meta_root_resolution() {
         content: raw,
     }])
     .expect("parse");
-    assert_eq!(canon.execs["b.check"].root, "apps/billing");
+    assert_eq!(canon.execs["b_check"].root, "apps/billing");
 }
 
 #[test]
@@ -509,6 +509,10 @@ fn negative_schema_and_fsa_validation_guards() {
     let bad = r#"
 not-json
 {"kind":"fact","id":""}
+{"kind":"tool","id":"x03.size","cmd":["true"]}
+{"kind":"fact","id":"1bad"}
+{"kind":"fact","id":"-bad"}
+{"kind":"fact","id":"a23456789012345678901234567890123"}
 {"kind":"tool","id":"both","cmd":["echo"],"op":"x"}
 {"kind":"gate","id":"none"}
 "#;
@@ -520,8 +524,23 @@ not-json
     .expect_err("must collect parse errors");
     let codes: Vec<&str> = errs.iter().map(|e| e.code.as_str()).collect();
     assert!(codes.contains(&"E_SCHEMA_JSON"));
-    assert!(codes.contains(&"E_SCHEMA_ID"));
+    assert_eq!(codes.iter().filter(|c| **c == "E_SCHEMA_ID").count(), 5);
     assert!(codes.contains(&"E_SCHEMA_HANDLER"));
+
+    // Positive: hyphenated subIDs and 32-char boundary IDs are valid
+    let ok_ids = Canon::parse_sources(&[SourceDoc {
+        name: "ok_ids.jsonl",
+        root: ".",
+        content: "{\"kind\":\"gate\",\"id\":\"x08-living_docs\",\"cmd\":[\"true\"]}\n\
+                  {\"kind\":\"fact\",\"id\":\"a2345678901234567890123456789012\"}\n",
+    }])
+    .expect("valid canonical IDs");
+    assert!(ok_ids.execs.contains_key("x08-living_docs"));
+    assert!(
+        ok_ids
+            .facts
+            .contains_key("a2345678901234567890123456789012")
+    );
 
     let bad_fsa = r#"
 {"kind":"gate","id":"off_gate","enabled":false,"op":"x"}
@@ -1158,8 +1177,8 @@ fn positive_query_neighbors_and_bitset_edges() {
 {"kind":"gate","id":"ok","op":"lte","args":["$score",500],"needs":["score"],"tags":{"speed":"fast","stack":["rust","web"]}}
 {"kind":"tool","id":"pay","op":"bank","args":["$amt"]}
 {"kind":"edge","id":"e1","from":"draft","on":"go","to":"done","gates":["ok"],"effects":["pay"],"fault_to":"retry"}
-{"kind":"acl","id":"role.op","allow":["probe:draft","step:draft:go","mcp:call:pay"]}
-{"kind":"actor","id":"bot","roles":["role.op"],"token_env":"Q_BOT"}
+{"kind":"acl","id":"role_op","allow":["probe:draft","step:draft:go","mcp:call:pay"]}
+{"kind":"actor","id":"bot","roles":["role_op"],"token_env":"Q_BOT"}
 "#;
     let canon = Canon::parse_sources(&[SourceDoc {
         name: "q.jsonl",
@@ -1246,7 +1265,7 @@ fn positive_query_neighbors_and_bitset_edges() {
             .any(|l| l.id == "pay" && l.rel == "effect")
     );
 
-    let nb_role = neighbors_of(&canon, "role.op");
+    let nb_role = neighbors_of(&canon, "role_op");
     assert!(
         nb_role
             .incoming
@@ -1258,7 +1277,7 @@ fn positive_query_neighbors_and_bitset_edges() {
         nb_bot
             .outgoing
             .iter()
-            .any(|l| l.id == "role.op" && l.rel == "role")
+            .any(|l| l.id == "role_op" && l.rel == "role")
     );
 
     let node_res = read_node_resource(&canon, "ok").expect("ok node");

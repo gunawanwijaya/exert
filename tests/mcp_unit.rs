@@ -123,16 +123,9 @@ fn positive_mcp_initialize_tools_resources_completions_and_prompts() {
             .any(|n| n["method"] == "notifications/progress" && n["params"]["total"] == 1),
         "expected streamed progress with total=1: {streamed:?}"
     );
-    assert!(
-        chk_auto["result"]["structuredContent"]["data"]["elapsed_ms"]
-            .as_u64()
-            .is_some()
-    );
-    assert!(
-        chk_auto["result"]["structuredContent"]["data"]["stage_total_ms"]
-            .as_u64()
-            .is_some()
-    );
+    let chk_auto_env = parse_tool_envelope(&chk_auto);
+    assert!(chk_auto_env["data"]["elapsed_ms"].as_u64().is_some());
+    assert!(chk_auto_env["data"]["stage_total_ms"].as_u64().is_some());
 
     for (id, bad_jobs, expected_code) in [
         (31, json!(33), "E_JOBS"),
@@ -150,7 +143,8 @@ fn positive_mcp_initialize_tools_resources_completions_and_prompts() {
         .response
         .unwrap();
         assert_eq!(resp["result"]["isError"], true, "jobs={bad_jobs}");
-        let err = &resp["result"]["structuredContent"]["errors"][0];
+        let err_env = parse_tool_envelope(&resp);
+        let err = &err_env["errors"][0];
         assert_eq!(err["code"], expected_code, "jobs={bad_jobs}");
         assert!(
             err["hint"].as_str().is_some_and(|h| !h.is_empty()),
@@ -164,8 +158,9 @@ fn positive_mcp_initialize_tools_resources_completions_and_prompts() {
         "s1",
         &json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"exert_probe","arguments":{"state":"draft"}}}),
     );
+    let prb_resp = prb.response.unwrap();
     assert_eq!(
-        prb.response.unwrap()["result"]["structuredContent"]["data"]["passable"][0]["edge"],
+        parse_tool_envelope(&prb_resp)["data"]["passable"][0]["edge"],
         "e1"
     );
 
@@ -174,10 +169,8 @@ fn positive_mcp_initialize_tools_resources_completions_and_prompts() {
         "s1",
         &json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"exert_step","arguments":{"state":"draft","event":"go","dry_run":true}}}),
     );
-    assert_eq!(
-        stp.response.unwrap()["result"]["structuredContent"]["data"]["to"],
-        "done"
-    );
+    let stp_resp = stp.response.unwrap();
+    assert_eq!(parse_tool_envelope(&stp_resp)["data"]["to"], "done");
 
     // Query + dry_run + stage_rows (enabled=false forced)
     let q = dispatch_rpc(
@@ -185,8 +178,9 @@ fn positive_mcp_initialize_tools_resources_completions_and_prompts() {
         "s1",
         &json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"exert_query","arguments":{"query":"draft"}}}),
     );
+    let q_resp = q.response.unwrap();
     assert!(
-        q.response.unwrap()["result"]["structuredContent"]["data"]["total"]
+        parse_tool_envelope(&q_resp)["data"]["total"]
             .as_u64()
             .unwrap()
             >= 1
@@ -200,10 +194,8 @@ fn positive_mcp_initialize_tools_resources_completions_and_prompts() {
             "params":{"name":"exert_stage_rows","arguments":{"rows":["{\"kind\":\"gate\",\"id\":\"staged_g\",\"enabled\":true,\"cmd\":[\"true\"]}"]}}
         }),
     );
-    assert_eq!(
-        stage.response.unwrap()["result"]["structuredContent"]["data"]["staged"],
-        1
-    );
+    let stage_resp = stage.response.unwrap();
+    assert_eq!(parse_tool_envelope(&stage_resp)["data"]["staged"], 1);
     assert!(!hub.canon_snapshot().execs["staged_g"].is_enabled());
 
     // Resources, templates, read, subscribe, completions, prompts, logging/setLevel
@@ -332,7 +324,7 @@ fn positive_mcp_http_roundtrip_and_api_save_csrf_guard() {
     // 4. GET /mcp SSE replays update events
     let sse = http_req(
         addr,
-        "GET /mcp HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\nLast-Event-ID: 0\r\n\r\n",
+        "GET /mcp?oneshot=1 HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\nLast-Event-ID: 0\r\n\r\n",
     );
     assert!(sse.contains("notifications/tools/list_changed"));
 
@@ -503,10 +495,8 @@ fn positive_and_negative_mcp_rpc_and_http_edge_branches() {
         "s1",
         &json!({"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"exert_dry_run","arguments":{"rows":["{\"kind\":\"gate\",\"id\":\"g_new\",\"cmd\":[\"true\"]}"]}}}),
     );
-    assert_eq!(
-        dry_ok.response.unwrap()["result"]["structuredContent"]["data"]["valid"],
-        true
-    );
+    let dry_ok_resp = dry_ok.response.unwrap();
+    assert_eq!(parse_tool_envelope(&dry_ok_resp)["data"]["valid"], true);
 
     let dry_bad = dispatch_rpc(
         &hub,
@@ -850,15 +840,15 @@ fn positive_and_negative_serve_auth_and_acl() {
 
     // HMAC-SHA256 session cookie signing, expiry, and tamper guards
     let key = generate_session_key();
-    let cookie = sign_session(&key, "human.admin", 2000);
+    let cookie = sign_session(&key, "human_admin", 2000);
     assert_eq!(
         verify_session(&key, &cookie, 1500).as_deref(),
-        Some("human.admin")
+        Some("human_admin")
     );
     assert_eq!(verify_session(&key, &cookie, 2001), None);
     assert_eq!(verify_session(&key, &format!("{cookie}00"), 1500), None);
-    assert_eq!(verify_session(&key, "human.admin.2000.zzzz", 1500), None);
-    assert_eq!(verify_session(&key, "human.admin.2000.abc", 1500), None);
+    assert_eq!(verify_session(&key, "human_admin.2000.zzzz", 1500), None);
+    assert_eq!(verify_session(&key, "human_admin.2000.abc", 1500), None);
     assert_eq!(verify_session(&key, "malformed", 1500), None);
 
     // ACL pattern matching & Canon actor_allows
@@ -872,10 +862,10 @@ fn positive_and_negative_serve_auth_and_acl() {
 
     let canon_src = [
         r#"{"kind":"meta","session_env":"TEST_UNIT_SESSION_KEY"}"#,
-        r#"{"kind":"acl","id":"role.admin","allow":["admin:*","mcp:*"]}"#,
-        r#"{"kind":"acl","id":"role.off","enabled":false,"allow":["*"]}"#,
-        r#"{"kind":"actor","id":"human.admin","roles":["role.admin"],"kdf_env":"TEST_UNIT_ADMIN_KDF"}"#,
-        r#"{"kind":"actor","id":"actor.off","enabled":false,"roles":["role.admin"]}"#,
+        r#"{"kind":"acl","id":"role_admin","allow":["admin:*","mcp:*"]}"#,
+        r#"{"kind":"acl","id":"role_off","enabled":false,"allow":["*"]}"#,
+        r#"{"kind":"actor","id":"human_admin","roles":["role_admin"],"kdf_env":"TEST_UNIT_ADMIN_KDF"}"#,
+        r#"{"kind":"actor","id":"actor_off","enabled":false,"roles":["role_admin"]}"#,
     ]
     .join("\n");
     let canon = Canon::parse_sources(&[SourceDoc {
@@ -885,15 +875,15 @@ fn positive_and_negative_serve_auth_and_acl() {
     }])
     .expect("parse");
     canon.validate().expect("valid");
-    assert!(actor_allows(&canon, "human.admin", "admin:save"));
-    assert!(!actor_allows(&canon, "human.admin", "step:x:y"));
-    assert!(!actor_allows(&canon, "actor.off", "admin:save"));
+    assert!(actor_allows(&canon, "human_admin", "admin:save"));
+    assert!(!actor_allows(&canon, "human_admin", "step:x:y"));
+    assert!(!actor_allows(&canon, "actor_off", "admin:save"));
     assert!(!actor_allows(&canon, "ghost", "admin:save"));
 
     // Unknown ACL role, XOR violations, invalid/duplicate env keys, and missing meta.session_env
     for (bad_src, expected_code) in [
         (
-            r#"{"kind":"actor","id":"bad.acl","roles":["role.missing"],"token_env":"TOK_A"}"#,
+            r#"{"kind":"actor","id":"bad_acl","roles":["role_missing"],"token_env":"TOK_A"}"#,
             "E_UNKNOWN_ACL",
         ),
         (
@@ -914,7 +904,7 @@ fn positive_and_negative_serve_auth_and_acl() {
         ),
         (
             r#"{"kind":"acl","id":"r","allow":["*"]}
-{"kind":"actor","id":"bad.key","roles":["r"],"token_env":"lower_key"}"#,
+{"kind":"actor","id":"bad_key","roles":["r"],"token_env":"lower_key"}"#,
             "E_INVALID_ENV_KEY",
         ),
         (
@@ -925,7 +915,7 @@ fn positive_and_negative_serve_auth_and_acl() {
         ),
         (
             r#"{"kind":"acl","id":"r","allow":["*"]}
-{"kind":"actor","id":"human.no.sess","roles":["r"],"kdf_env":"HUMAN_KDF"}"#,
+{"kind":"actor","id":"human_no_sess","roles":["r"],"kdf_env":"HUMAN_KDF"}"#,
             "E_MISSING_SESSION_ENV",
         ),
     ] {
@@ -1025,15 +1015,15 @@ fn positive_and_negative_admin_openapi_contract_and_auth() {
 
     let canon_body = [
         json!({"kind":"meta","initial":"draft","session_env":"CUSTOM_SESS_KEY"}).to_string(),
-        json!({"kind":"gate","id":"g.ok","cmd":["true"],"tags":{"speed":"fast"}}).to_string(),
-        json!({"kind":"tool","id":"t.secret_eff","cmd":["echo","eff"]}).to_string(),
-        json!({"kind":"edge","id":"e.submit","from":"draft","on":"submit","to":"review","gates":["g.ok"]}).to_string(),
-        json!({"kind":"acl","id":"role.admin","allow":["admin:*","probe:*","step:*","mcp:*"]}).to_string(),
-        json!({"kind":"acl","id":"role.viewer","allow":["admin:read","probe:draft"]}).to_string(),
-        json!({"kind":"acl","id":"role.agent","allow":["mcp:rpc","mcp:sse","mcp:session","mcp:call:exert_*"]}).to_string(),
-        json!({"kind":"actor","id":"human.admin","roles":["role.admin"],"kdf_env":"CUSTOM_ADMIN_PHC"}).to_string(),
-        json!({"kind":"actor","id":"human.viewer","roles":["role.viewer"],"kdf_env":"CUSTOM_VIEWER_PHC"}).to_string(),
-        json!({"kind":"actor","id":"agent.ci","roles":["role.agent"],"token_env":"CUSTOM_AGENT_SHA"}).to_string(),
+        json!({"kind":"gate","id":"g_ok","cmd":["true"],"tags":{"speed":"fast"}}).to_string(),
+        json!({"kind":"tool","id":"t_secret_eff","cmd":["echo","eff"]}).to_string(),
+        json!({"kind":"edge","id":"e_submit","from":"draft","on":"submit","to":"review","gates":["g_ok"]}).to_string(),
+        json!({"kind":"acl","id":"role_admin","allow":["admin:*","probe:*","step:*","mcp:*"]}).to_string(),
+        json!({"kind":"acl","id":"role_viewer","allow":["admin:read","probe:draft"]}).to_string(),
+        json!({"kind":"acl","id":"role_agent","allow":["mcp:rpc","mcp:sse","mcp:session","mcp:call:exert_*"]}).to_string(),
+        json!({"kind":"actor","id":"human_admin","roles":["role_admin"],"kdf_env":"CUSTOM_ADMIN_PHC"}).to_string(),
+        json!({"kind":"actor","id":"human_viewer","roles":["role_viewer"],"kdf_env":"CUSTOM_VIEWER_PHC"}).to_string(),
+        json!({"kind":"actor","id":"agent_ci","roles":["role_agent"],"token_env":"CUSTOM_AGENT_SHA"}).to_string(),
     ]
     .join("\n")
         + "\n";
@@ -1105,7 +1095,7 @@ fn positive_and_negative_admin_openapi_contract_and_auth() {
         "POST",
         "/admin/login",
         &[],
-        r#"{"actor":"human.admin","password":"wrong"}"#,
+        r#"{"actor":"human_admin","password":"wrong"}"#,
     );
     assert_eq!(bad_login, 401);
 
@@ -1114,7 +1104,7 @@ fn positive_and_negative_admin_openapi_contract_and_auth() {
         "POST",
         "/admin/login",
         &[],
-        r#"{"actor":"human.admin","password":"admin-pass-123"}"#,
+        r#"{"actor":"human_admin","password":"admin-pass-123"}"#,
     );
     assert_eq!(login_code, 200);
     let set_cookie = login_hdrs
@@ -1138,7 +1128,7 @@ fn positive_and_negative_admin_openapi_contract_and_auth() {
     let (me_code, _, me_body) =
         http_call(port, "GET", "/admin/me", &[("Cookie", &admin_cookie)], "");
     assert_eq!(me_code, 200);
-    assert!(me_body.contains("human.admin"));
+    assert!(me_body.contains("human_admin"));
 
     let (canon_code, _, canon_resp) = http_call(
         port,
@@ -1205,7 +1195,7 @@ fn positive_and_negative_admin_openapi_contract_and_auth() {
     // Saving a canon with an actor whose env var is NOT in .exert.env fails 422 E_AUTH_INIT
     let missing_env_canon = format!(
         "{canon_body}{}\n",
-        json!({"kind":"actor","id":"ghost","roles":["role.viewer"],"token_env":"MISSING_HOT_RELOAD_ENV"})
+        json!({"kind":"actor","id":"ghost","roles":["role_viewer"],"token_env":"MISSING_HOT_RELOAD_ENV"})
     );
     let (save_unwired, _, save_unwired_body) = http_call(
         port,
@@ -1223,7 +1213,7 @@ fn positive_and_negative_admin_openapi_contract_and_auth() {
         "POST",
         "/admin/login",
         &[],
-        r#"{"actor":"human.viewer","password":"viewer-pass-123"}"#,
+        r#"{"actor":"human_viewer","password":"viewer-pass-123"}"#,
     );
     let viewer_cookie = viewer_hdrs
         .iter()
@@ -1306,7 +1296,7 @@ fn positive_and_negative_admin_openapi_contract_and_auth() {
         r#"{"filters":["speed=fast"],"jobs":2}"#,
     );
     assert_eq!(chk_code, 200);
-    assert!(chk_body.contains("g.ok"));
+    assert!(chk_body.contains("g_ok"));
     let chk_json: Value = serde_json::from_str(&chk_body).expect("check json");
     assert!(chk_json["data"]["elapsed_ms"].as_u64().is_some());
     assert!(chk_json["data"]["stage_total_ms"].as_u64().is_some());
@@ -1376,7 +1366,7 @@ fn positive_and_negative_admin_openapi_contract_and_auth() {
         "",
     );
     assert_eq!(otel_code, 200);
-    assert!(otel_body.contains("exec.node.g.ok"));
+    assert!(otel_body.contains("exec.node.g_ok"));
 
     let (canon_check_code, _, canon_check_body) = http_call(
         port,
@@ -1407,8 +1397,8 @@ fn positive_and_negative_admin_openapi_contract_and_auth() {
     assert!(sse_body.contains(r#""kind":"node_start""#));
     assert!(sse_body.contains(r#""kind":"node_done""#));
 
-    // 6c. Agent with mcp:call:exert_* cannot invoke raw effect tool t.secret_eff directly
-    let call_raw = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"t.secret_eff","arguments":{}}}"#;
+    // 6c. Agent with mcp:call:exert_* cannot invoke raw effect tool t_secret_eff directly
+    let call_raw = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"t_secret_eff","arguments":{}}}"#;
     let (raw_code, _, raw_body) = http_call(
         port,
         "POST",
@@ -1560,10 +1550,10 @@ fn positive_and_negative_cli_auth_subcommands() {
     assert_eq!(sess_res["env_key"], "MY_SESS");
     assert!(env_file_exists(&env_path));
 
-    // 3. Positive `exert auth token ci.bot --env MY_BOT_SHA --env-file <tmp>`
+    // 3. Positive `exert auth token ci_bot --env MY_BOT_SHA --env-file <tmp>`
     let tok_res = run_auth_cli(&[
         "token".into(),
-        "ci.bot".into(),
+        "ci_bot".into(),
         "--env".into(),
         "MY_BOT_SHA".into(),
         "--env-file".into(),
@@ -1616,11 +1606,11 @@ fn positive_and_negative_cli_auth_subcommands() {
 
     let canon_src = [
         json!({"kind":"meta","session_env":"MY_SESS"}).to_string(),
-        json!({"kind":"acl","id":"role.admin","allow":["*"]}).to_string(),
-        json!({"kind":"acl","id":"role.agent","allow":["mcp:*"]}).to_string(),
-        json!({"kind":"actor","id":"gunawan","roles":["role.admin"],"kdf_env":"MY_ADMIN_PHC"})
+        json!({"kind":"acl","id":"role_admin","allow":["*"]}).to_string(),
+        json!({"kind":"acl","id":"role_agent","allow":["mcp:*"]}).to_string(),
+        json!({"kind":"actor","id":"gunawan","roles":["role_admin"],"kdf_env":"MY_ADMIN_PHC"})
             .to_string(),
-        json!({"kind":"actor","id":"ci.bot","roles":["role.agent"],"token_env":"MY_BOT_SHA"})
+        json!({"kind":"actor","id":"ci_bot","roles":["role_agent"],"token_env":"MY_BOT_SHA"})
             .to_string(),
     ]
     .join("\n");
@@ -1747,7 +1737,7 @@ fn session_hub_run_ring_condvar_and_eviction() {
     let canon_path = tmp.join(".exert.jsonl");
     std::fs::write(
         &canon_path,
-        "{\"kind\":\"gate\",\"id\":\"g.one\",\"cmd\":[\"true\"]}\n",
+        "{\"kind\":\"gate\",\"id\":\"g_one\",\"cmd\":[\"true\"]}\n",
     )
     .expect("write canon");
 
@@ -1863,8 +1853,8 @@ fn positive_and_negative_mcp_explicit_env_file_fails_closed() {
     let (dir_sec, file_sec) = temp_canon(
         "explicit_env_sec",
         "{\"kind\":\"gate\",\"id\":\"g1\",\"cmd\":[\"true\"]}\n\
-         {\"kind\":\"acl\",\"id\":\"r.agent\",\"allow\":[\"mcp:*\"]}\n\
-         {\"kind\":\"actor\",\"id\":\"bot\",\"roles\":[\"r.agent\"],\"token_env\":\"EXERT_TEST_BOT_SHA\"}\n",
+         {\"kind\":\"acl\",\"id\":\"r_agent\",\"allow\":[\"mcp:*\"]}\n\
+         {\"kind\":\"actor\",\"id\":\"bot\",\"roles\":[\"r_agent\"],\"token_env\":\"EXERT_TEST_BOT_SHA\"}\n",
     );
     let (tok, sha) = generate_agent_token();
     let env_sec = dir_sec.join("custom.env");
@@ -1941,6 +1931,13 @@ fn positive_and_negative_mcp_explicit_env_file_fails_closed() {
     let _ = fs::remove_dir_all(&dir_anon);
 }
 
+fn parse_tool_envelope(resp: &serde_json::Value) -> serde_json::Value {
+    let text = resp["result"]["content"][0]["text"]
+        .as_str()
+        .expect("content[0].text string");
+    serde_json::from_str(text).expect("valid JSON envelope in content[0].text")
+}
+
 #[test]
 fn positive_mcp_tool_result_does_not_duplicate_full_json_payload() {
     let (dir, file) = temp_canon(
@@ -1962,6 +1959,10 @@ fn positive_mcp_tool_result_does_not_duplicate_full_json_payload() {
     for req in cases {
         let resp = dispatch_rpc(&hub, "s1", &req).response.expect("response");
         let res = &resp["result"];
+        assert!(
+            res.get("structuredContent").is_none(),
+            "must omit structuredContent when outputSchema is absent to avoid 2x wire payload: {res}"
+        );
         let content = res["content"].as_array().expect("content array");
         assert_eq!(content.len(), 1, "expected single content block: {res}");
         assert_eq!(content[0]["type"], "text");
@@ -1970,22 +1971,232 @@ fn positive_mcp_tool_result_does_not_duplicate_full_json_payload() {
         assert!(!text.is_empty());
         assert!(
             !text.contains('\n'),
-            "summary must be single-line: {text:?}"
+            "compact JSON payload must be single-line: {text:?}"
         );
-
-        let structured_json =
-            serde_json::to_string(&res["structuredContent"]).expect("serialize structuredContent");
-        assert_ne!(
-            text, structured_json,
-            "content text must not duplicate full structuredContent JSON"
-        );
+        let env: serde_json::Value =
+            serde_json::from_str(text).expect("content text must be valid JSON");
         assert!(
-            text.len() < structured_json.len(),
-            "compact summary ({} bytes) must be smaller than structuredContent ({} bytes): {text:?}",
-            text.len(),
-            structured_json.len()
+            env.get("data").is_some() || env.get("errors").is_some(),
+            "expected Envelope object in content[0].text: {env}"
         );
     }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn positive_and_negative_mcp_canonical_tool_names_and_rbac() {
+    use exert::canon::{Canon, SourceDoc, is_valid_record_id};
+    use exert::serve::auth::generate_agent_token;
+    use exert::serve::env_store::upsert_env_file;
+    use exert::serve::mcp_rpc::dispatch_rpc_as;
+
+    // 0. Negative: dotted canon ID fails loudly at parse time (zero silent MCP aliasing)
+    let bad = Canon::parse_sources(&[SourceDoc {
+        name: "bad.jsonl",
+        root: ".",
+        content: "{\"kind\":\"tool\",\"id\":\"x03.size\",\"cmd\":[\"true\"]}\n",
+    }])
+    .expect_err("dotted tool id must fail loudly");
+    assert_eq!(bad[0].code, "E_SCHEMA_ID");
+
+    let (dir, file) = temp_canon(
+        "canonical_tools",
+        "{\"kind\":\"tool\",\"id\":\"x03_size\",\"cmd\":[\"echo\",\"sized\"]}\n\
+         {\"kind\":\"tool\",\"id\":\"x04-web_cdp\",\"cmd\":[\"echo\",\"cdp\"]}\n\
+         {\"kind\":\"acl\",\"id\":\"r_bot\",\"allow\":[\"mcp:call:exert_query\",\"mcp:call:x03_size\"]}\n\
+         {\"kind\":\"acl\",\"id\":\"r_ro\",\"allow\":[\"mcp:call:exert_query\"]}\n\
+         {\"kind\":\"actor\",\"id\":\"bot\",\"roles\":[\"r_bot\"],\"token_env\":\"EXERT_T_BOT\"}\n\
+         {\"kind\":\"actor\",\"id\":\"ro\",\"roles\":[\"r_ro\"],\"token_env\":\"EXERT_T_RO\"}\n",
+    );
+    let (_, sha_bot) = generate_agent_token();
+    let (_, sha_ro) = generate_agent_token();
+    let env_path = dir.join(".exert.env");
+    upsert_env_file(&env_path, "EXERT_T_BOT", &sha_bot).expect("bot env");
+    upsert_env_file(&env_path, "EXERT_T_RO", &sha_ro).expect("ro env");
+
+    let hub = SessionHub::open(vec![file.display().to_string()]).expect("open hub");
+
+    // 1. tools/list exports verbatim canonical names matching ^[a-zA-Z][a-zA-Z0-9_-]{0,31}$
+    let list_resp = dispatch_rpc_as(
+        &hub,
+        "s1",
+        Some("bot"),
+        &json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}),
+    )
+    .response
+    .expect("tools/list");
+    let names: Vec<&str> = list_resp["result"]["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(
+        names.contains(&"x03_size"),
+        "expected x03_size in {names:?}"
+    );
+    assert!(
+        !names.contains(&"x04-web_cdp"),
+        "RBAC must filter x04-web_cdp: {names:?}"
+    );
+    for n in &names {
+        assert!(is_valid_record_id(n), "invalid MCP tool name exported: {n}");
+    }
+
+    // 2. Canonical tool executes verbatim with identical ID in tools/list, tools/call, and result
+    let call_ok = dispatch_rpc_as(
+        &hub,
+        "s1",
+        Some("bot"),
+        &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"x03_size","arguments":{}}}),
+    )
+    .response
+    .expect("call x03_size");
+    assert_eq!(call_ok["result"]["isError"], false, "{call_ok}");
+    let env_ok = parse_tool_envelope(&call_ok);
+    assert!(
+        env_ok["data"]["passed"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|v| v == "x03_size")),
+        "expected x03_size in passed: {env_ok}"
+    );
+
+    // 3. Negative: unauthorized actor fails closed with E_FORBIDDEN
+    let call_denied = dispatch_rpc_as(
+        &hub,
+        "s1",
+        Some("ro"),
+        &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"x03_size","arguments":{}}}),
+    )
+    .response
+    .expect("denied x03_size");
+    assert_eq!(call_denied["result"]["isError"], true);
+    let env_err = parse_tool_envelope(&call_denied);
+    assert_eq!(env_err["errors"][0]["code"], "E_FORBIDDEN");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn positive_and_negative_mcp_standalone_sse_stream_priming_push_and_close() {
+    use std::io::{BufRead, BufReader};
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    let (dir, file) = temp_canon(
+        "mcp_sse_live",
+        "{\"kind\":\"gate\",\"id\":\"g1\",\"cmd\":[\"true\"]}\n",
+    );
+    let hub = SessionHub::open(vec![file.display().to_string()]).expect("open hub");
+    let (listener, addr) = bind_http_listener(Some(0)).expect("bind");
+    let hub_srv = Arc::clone(&hub);
+    thread::spawn(move || serve_http_loop(hub_srv, listener));
+
+    fn read_sse_frame(reader: &mut BufReader<TcpStream>) -> String {
+        let mut frame = String::new();
+        loop {
+            let mut line = String::new();
+            let n = reader.read_line(&mut line).expect("read sse line");
+            if n == 0 {
+                break;
+            }
+            if line == "\n" || line == "\r\n" {
+                break;
+            }
+            frame.push_str(&line);
+        }
+        frame
+    }
+
+    let mut s = TcpStream::connect(addr).expect("connect");
+    s.set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("timeout");
+    s.write_all(
+        b"GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\nMcp-Session-Id: sess-live-1\r\n\r\n",
+    )
+    .expect("write GET /mcp");
+
+    let mut reader = BufReader::new(s);
+    let mut headers = String::new();
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read header");
+        if line == "\r\n" || line == "\n" || line.is_empty() {
+            break;
+        }
+        headers.push_str(&line);
+    }
+    assert!(headers.starts_with("HTTP/1.1 200 OK"), "headers: {headers}");
+    assert!(headers.contains("Content-Type: text/event-stream"));
+    assert!(headers.contains("Mcp-Session-Id: sess-live-1"));
+
+    // 1. Immediate MCP 2025-11-25 priming event advances Last-Event-ID while keeping stream open
+    let priming = read_sse_frame(&mut reader);
+    assert!(priming.contains("id: "), "expected priming id: {priming:?}");
+    assert!(
+        priming.contains("retry: 1000"),
+        "expected retry hint: {priming:?}"
+    );
+    assert!(
+        priming.contains("data:"),
+        "expected empty priming data line: {priming:?}"
+    );
+    assert_eq!(hub.active_sse.load(Ordering::Relaxed), 1);
+
+    // 2. Live push wakes the waiting stream immediately
+    hub.push_sse_event(
+        json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }).to_string(),
+    );
+    let pushed = read_sse_frame(&mut reader);
+    assert!(pushed.contains("event: message"), "pushed: {pushed:?}");
+    assert!(
+        pushed.contains("notifications/tools/list_changed"),
+        "pushed: {pushed:?}"
+    );
+
+    // 3. DELETE /mcp terminates the session and closes the open GET /mcp stream cleanly
+    let mut del = TcpStream::connect(addr).expect("connect delete");
+    del.write_all(
+        b"DELETE /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nMcp-Session-Id: sess-live-1\r\n\r\n",
+    )
+    .expect("write delete");
+    let mut del_resp = String::new();
+    del.read_to_string(&mut del_resp).expect("read delete");
+    assert!(del_resp.starts_with("HTTP/1.1 200 OK"), "del: {del_resp}");
+
+    let mut trailing = String::new();
+    let eof_bytes = reader.read_to_string(&mut trailing).expect("read eof");
+    assert_eq!(eof_bytes, 0, "stream should close cleanly on DELETE");
+    drop(reader);
+
+    for _ in 0..30 {
+        if hub.active_sse.load(Ordering::Relaxed) == 0 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(hub.active_sse.load(Ordering::Relaxed), 0);
+
+    // 4. Negative: reusing a terminated Mcp-Session-Id returns 404 E_SESSION_CLOSED
+    let mut reuse = TcpStream::connect(addr).expect("connect reuse");
+    let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{}}"#;
+    reuse
+        .write_all(
+            format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nMcp-Session-Id: sess-live-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .expect("write reuse");
+    let mut reuse_resp = String::new();
+    reuse.read_to_string(&mut reuse_resp).expect("read reuse");
+    assert!(
+        reuse_resp.starts_with("HTTP/1.1 404 Not Found"),
+        "reuse: {reuse_resp}"
+    );
+    assert!(reuse_resp.contains("E_SESSION_CLOSED"));
 
     let _ = fs::remove_dir_all(&dir);
 }

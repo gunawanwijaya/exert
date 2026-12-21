@@ -14,19 +14,26 @@
       },
       "additionalProperties": {
         "oneOf": [
-          { "$ref": "#/$defs/tagSlug" },
+          {
+            "$ref": "#/$defs/tagSlug"
+          },
           {
             "type": "array",
             "minItems": 1,
             "uniqueItems": true,
-            "items": { "$ref": "#/$defs/tagSlug" }
+            "items": {
+              "$ref": "#/$defs/tagSlug"
+            }
           }
         ]
       }
     },
     "onDisabled": {
       "type": "string",
-      "enum": ["reject", "pass"],
+      "enum": [
+        "reject",
+        "pass"
+      ],
       "default": "reject"
     },
     "envMap": {
@@ -34,17 +41,34 @@
       "additionalProperties": {
         "type": "string"
       }
+    },
+    "recordId": {
+      "type": "string",
+      "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$"
     }
   },
   "oneOf": [
     {
       "type": "object",
-      "required": ["kind"],
+      "required": [
+        "kind"
+      ],
       "properties": {
-        "$schema": { "type": "string", "minLength": 1 },
-        "kind": { "const": "meta" },
-        "root": { "type": "string", "minLength": 1 },
-        "initial": { "type": "string", "minLength": 1 },
+        "$schema": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "const": "meta"
+        },
+        "root": {
+          "type": "string",
+          "minLength": 1
+        },
+        "initial": {
+          "type": "string",
+          "minLength": 1
+        },
         "session_env": {
           "type": "string",
           "pattern": "^[A-Z_][A-Z0-9_]*$",
@@ -67,192 +91,458 @@
     },
     {
       "type": "object",
-      "required": ["kind", "id"],
+      "required": [
+        "kind",
+        "id"
+      ],
       "properties": {
-        "kind": { "const": "state" },
-        "id": { "type": "string", "minLength": 1 },
-        "enabled": { "type": "boolean", "default": true },
-        "override": { "type": "boolean", "default": false },
-        "tags": { "$ref": "#/$defs/tagsMap" },
-        "desc": { "type": "string" }
+        "kind": {
+          "const": "state"
+        },
+        "id": {
+          "$ref": "#/$defs/recordId"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "override": {
+          "type": "boolean",
+          "default": false
+        },
+        "tags": {
+          "$ref": "#/$defs/tagsMap"
+        },
+        "desc": {
+          "type": "string"
+        }
       },
       "additionalProperties": false
     },
     {
       "type": "object",
-      "required": ["kind", "id"],
+      "required": [
+        "kind",
+        "id"
+      ],
       "properties": {
-        "kind": { "const": "fact" },
-        "id": { "type": "string", "minLength": 1 },
-        "enabled": { "type": "boolean", "default": true },
-        "override": { "type": "boolean", "default": false },
+        "kind": {
+          "const": "fact"
+        },
+        "id": {
+          "$ref": "#/$defs/recordId"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "override": {
+          "type": "boolean",
+          "default": false
+        },
         "default": {},
-        "tags": { "$ref": "#/$defs/tagsMap" },
-        "desc": { "type": "string" }
+        "tags": {
+          "$ref": "#/$defs/tagsMap"
+        },
+        "desc": {
+          "type": "string"
+        }
       },
       "additionalProperties": false
     },
     {
       "type": "object",
-      "required": ["kind", "id"],
+      "required": [
+        "kind",
+        "id"
+      ],
       "properties": {
-        "kind": { "const": "tool" },
-        "id": { "type": "string", "minLength": 1 },
-        "enabled": { "type": "boolean", "default": true },
-        "on_disabled": { "$ref": "#/$defs/onDisabled" },
-        "override": { "type": "boolean", "default": false },
+        "kind": {
+          "const": "tool"
+        },
+        "id": {
+          "$ref": "#/$defs/recordId"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "on_disabled": {
+          "$ref": "#/$defs/onDisabled"
+        },
+        "override": {
+          "type": "boolean",
+          "default": false
+        },
         "cmd": {
           "type": "array",
           "minItems": 1,
-          "items": { "type": "string", "minLength": 1 }
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         },
-        "op": { "type": "string", "minLength": 1 },
-        "args": { "type": "array" },
-        "stdin": { "type": "string" },
-        "env": { "$ref": "#/$defs/envMap" },
+        "op": {
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "type": "array"
+        },
+        "stdin": {
+          "type": "string"
+        },
+        "env": {
+          "$ref": "#/$defs/envMap"
+        },
         "needs": {
           "type": "array",
-          "items": { "type": "string", "minLength": 1 }
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         },
-        "timeout_ms": { "type": "integer", "minimum": 1 },
-        "tags": { "$ref": "#/$defs/tagsMap" },
-        "desc": { "type": "string" }
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "tags": {
+          "$ref": "#/$defs/tagsMap"
+        },
+        "desc": {
+          "type": "string"
+        }
       },
-      "oneOf": [{ "required": ["cmd"] }, { "required": ["op"] }],
+      "oneOf": [
+        {
+          "required": [
+            "cmd"
+          ]
+        },
+        {
+          "required": [
+            "op"
+          ]
+        }
+      ],
       "additionalProperties": false
     },
     {
       "type": "object",
-      "required": ["kind", "id"],
+      "required": [
+        "kind",
+        "id"
+      ],
       "properties": {
-        "kind": { "const": "gate" },
-        "id": { "type": "string", "minLength": 1 },
-        "enabled": { "type": "boolean", "default": true },
-        "on_disabled": { "$ref": "#/$defs/onDisabled" },
-        "override": { "type": "boolean", "default": false },
+        "kind": {
+          "const": "gate"
+        },
+        "id": {
+          "$ref": "#/$defs/recordId"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "on_disabled": {
+          "$ref": "#/$defs/onDisabled"
+        },
+        "override": {
+          "type": "boolean",
+          "default": false
+        },
         "cmd": {
           "type": "array",
           "minItems": 1,
-          "items": { "type": "string", "minLength": 1 }
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         },
-        "op": { "type": "string", "minLength": 1 },
-        "args": { "type": "array" },
-        "stdin": { "type": "string" },
-        "env": { "$ref": "#/$defs/envMap" },
+        "op": {
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "type": "array"
+        },
+        "stdin": {
+          "type": "string"
+        },
+        "env": {
+          "$ref": "#/$defs/envMap"
+        },
         "needs": {
           "type": "array",
-          "items": { "type": "string", "minLength": 1 }
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         },
-        "timeout_ms": { "type": "integer", "minimum": 1 },
-        "tags": { "$ref": "#/$defs/tagsMap" },
-        "desc": { "type": "string" }
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "tags": {
+          "$ref": "#/$defs/tagsMap"
+        },
+        "desc": {
+          "type": "string"
+        }
       },
-      "oneOf": [{ "required": ["cmd"] }, { "required": ["op"] }],
+      "oneOf": [
+        {
+          "required": [
+            "cmd"
+          ]
+        },
+        {
+          "required": [
+            "op"
+          ]
+        }
+      ],
       "additionalProperties": false
     },
     {
       "type": "object",
-      "required": ["kind", "id", "from", "on", "to"],
+      "required": [
+        "kind",
+        "id",
+        "from",
+        "on",
+        "to"
+      ],
       "properties": {
-        "kind": { "const": "edge" },
-        "id": { "type": "string", "minLength": 1 },
-        "enabled": { "type": "boolean", "default": true },
-        "override": { "type": "boolean", "default": false },
-        "from": { "type": "string", "minLength": 1 },
-        "on": { "type": "string", "minLength": 1 },
-        "to": { "type": "string", "minLength": 1 },
-        "priority": { "type": "integer", "default": 0 },
+        "kind": {
+          "const": "edge"
+        },
+        "id": {
+          "$ref": "#/$defs/recordId"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "override": {
+          "type": "boolean",
+          "default": false
+        },
+        "from": {
+          "type": "string",
+          "minLength": 1
+        },
+        "on": {
+          "type": "string",
+          "minLength": 1
+        },
+        "to": {
+          "type": "string",
+          "minLength": 1
+        },
+        "priority": {
+          "type": "integer",
+          "default": 0
+        },
         "gates": {
           "type": "array",
-          "items": { "type": "string", "minLength": 1 }
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         },
         "effects": {
           "type": "array",
-          "items": { "type": "string", "minLength": 1 }
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         },
-        "fault_to": { "type": "string", "minLength": 1 },
-        "tags": { "$ref": "#/$defs/tagsMap" },
-        "desc": { "type": "string" }
+        "fault_to": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tags": {
+          "$ref": "#/$defs/tagsMap"
+        },
+        "desc": {
+          "type": "string"
+        }
       },
       "additionalProperties": false
     },
     {
       "type": "object",
-      "required": ["kind", "id", "cmd", "allow"],
+      "required": [
+        "kind",
+        "id",
+        "cmd",
+        "allow"
+      ],
       "properties": {
-        "kind": { "const": "upstream" },
-        "id": { "type": "string", "minLength": 1 },
-        "enabled": { "type": "boolean", "default": true },
-        "override": { "type": "boolean", "default": false },
+        "kind": {
+          "const": "upstream"
+        },
+        "id": {
+          "$ref": "#/$defs/recordId"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "override": {
+          "type": "boolean",
+          "default": false
+        },
         "cmd": {
           "type": "array",
           "minItems": 1,
-          "items": { "type": "string", "minLength": 1 }
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         },
         "allow": {
           "type": "array",
           "minItems": 1,
-          "items": { "type": "string", "minLength": 1 }
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         },
-        "tags": { "$ref": "#/$defs/tagsMap" },
-        "desc": { "type": "string" }
+        "tags": {
+          "$ref": "#/$defs/tagsMap"
+        },
+        "desc": {
+          "type": "string"
+        }
       },
       "additionalProperties": false
     },
     {
       "type": "object",
-      "required": ["kind", "id", "title", "reason"],
+      "required": [
+        "kind",
+        "id",
+        "title",
+        "reason"
+      ],
       "properties": {
-        "kind": { "const": "decision" },
-        "id": { "type": "string", "minLength": 1 },
-        "enabled": { "type": "boolean", "default": true },
-        "override": { "type": "boolean", "default": false },
-        "title": { "type": "string" },
-        "reason": { "type": "string" },
-        "ts": { "type": "string" },
-        "tags": { "$ref": "#/$defs/tagsMap" }
+        "kind": {
+          "const": "decision"
+        },
+        "id": {
+          "$ref": "#/$defs/recordId"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "override": {
+          "type": "boolean",
+          "default": false
+        },
+        "title": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "ts": {
+          "type": "string"
+        },
+        "tags": {
+          "$ref": "#/$defs/tagsMap"
+        }
       },
       "additionalProperties": false
     },
     {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "id", "allow"],
+      "required": [
+        "kind",
+        "id",
+        "allow"
+      ],
       "properties": {
-        "kind": { "const": "acl" },
-        "id": { "type": "string", "minLength": 1 },
-        "enabled": { "type": "boolean", "default": true },
-        "override": { "type": "boolean", "default": false },
+        "kind": {
+          "const": "acl"
+        },
+        "id": {
+          "$ref": "#/$defs/recordId"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "override": {
+          "type": "boolean",
+          "default": false
+        },
         "allow": {
           "type": "array",
-          "items": { "type": "string" }
+          "items": {
+            "type": "string"
+          }
         },
-        "tags": { "$ref": "#/$defs/tagsMap" },
-        "desc": { "type": "string" }
+        "tags": {
+          "$ref": "#/$defs/tagsMap"
+        },
+        "desc": {
+          "type": "string"
+        }
       }
     },
     {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "id"],
+      "required": [
+        "kind",
+        "id"
+      ],
       "oneOf": [
         {
-          "required": ["kdf_env"],
-          "not": { "required": ["token_env"] }
+          "required": [
+            "kdf_env"
+          ],
+          "not": {
+            "required": [
+              "token_env"
+            ]
+          }
         },
         {
-          "required": ["token_env"],
-          "not": { "required": ["kdf_env"] }
+          "required": [
+            "token_env"
+          ],
+          "not": {
+            "required": [
+              "kdf_env"
+            ]
+          }
         }
       ],
       "properties": {
-        "kind": { "const": "actor" },
-        "id": { "type": "string", "minLength": 1 },
-        "enabled": { "type": "boolean", "default": true },
-        "override": { "type": "boolean", "default": false },
+        "kind": {
+          "const": "actor"
+        },
+        "id": {
+          "$ref": "#/$defs/recordId"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "override": {
+          "type": "boolean",
+          "default": false
+        },
         "roles": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "default": []
         },
         "kdf_env": {
@@ -263,8 +553,12 @@
           "type": "string",
           "pattern": "^[A-Z_][A-Z0-9_]*$"
         },
-        "tags": { "$ref": "#/$defs/tagsMap" },
-        "desc": { "type": "string" }
+        "tags": {
+          "$ref": "#/$defs/tagsMap"
+        },
+        "desc": {
+          "type": "string"
+        }
       }
     }
   ]

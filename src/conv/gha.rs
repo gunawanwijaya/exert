@@ -10,13 +10,27 @@ use serde_json::Value;
 fn sanitize_id(raw: &str) -> String {
     let mut out = String::new();
     for ch in raw.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || ch == '.' {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
             out.push(ch.to_ascii_lowercase());
         } else if !out.ends_with('_') {
             out.push('_');
         }
     }
-    out.trim_matches('_').to_string()
+    out.trim_matches(|c| c == '_' || c == '-').to_string()
+}
+
+fn canonicalize_id(raw: &str, fallback: &str) -> String {
+    let mut s = sanitize_id(raw);
+    if s.is_empty() {
+        s = fallback.to_string();
+    }
+    if !s.as_bytes()[0].is_ascii_alphabetic() {
+        s = format!("n_{s}");
+    }
+    if s.len() > 32 {
+        s.truncate(32);
+    }
+    s
 }
 
 fn unquote(s: &str) -> &str {
@@ -62,7 +76,7 @@ pub fn from_gha(input: &str) -> Result<Vec<Record>, ExertError> {
         if indent == 2
             && let Some(job_key) = trimmed.strip_suffix(':')
         {
-            curr_job = Some(sanitize_id(job_key));
+            curr_job = Some(canonicalize_id(job_key, "job"));
             step_idx = 0;
             step_name = None;
             continue;
@@ -75,9 +89,9 @@ pub fn from_gha(input: &str) -> Result<Vec<Record>, ExertError> {
         if let Some(after) = trimmed.strip_prefix("needs:") {
             let clean = after.trim().trim_start_matches('[').trim_end_matches(']');
             for dep in clean.split(',').map(unquote).filter(|s| !s.is_empty()) {
-                let dep_id = sanitize_id(dep);
+                let dep_id = canonicalize_id(dep, "dep");
                 records.push(Record::Edge {
-                    id: format!("needs_{dep_id}_{job}"),
+                    id: canonicalize_id(&format!("needs_{dep_id}_{job}"), "needs"),
                     enabled: true,
                     r#override: false,
                     from: dep_id,
@@ -106,7 +120,7 @@ pub fn from_gha(input: &str) -> Result<Vec<Record>, ExertError> {
                 .unwrap_or_else(|| format!("step_{step_idx}"));
             step_idx += 1;
             records.push(Record::Gate {
-                id: format!("{job}.{slug}"),
+                id: canonicalize_id(&format!("{job}_{slug}"), "step"),
                 enabled: true,
                 on_disabled: OnDisabled::Reject,
                 r#override: false,
@@ -129,7 +143,7 @@ pub fn from_gha(input: &str) -> Result<Vec<Record>, ExertError> {
                 .unwrap_or_else(|| format!("uses_{step_idx}"));
             step_idx += 1;
             records.push(Record::Tool {
-                id: format!("{job}.{slug}"),
+                id: canonicalize_id(&format!("{job}_{slug}"), "uses"),
                 enabled: true,
                 on_disabled: OnDisabled::Reject,
                 r#override: false,

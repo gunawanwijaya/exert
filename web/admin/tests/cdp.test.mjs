@@ -120,20 +120,20 @@ describe("admin lmnop@0.6.1 headless CDP verification (fail-closed)", () => {
       { kind: "fact", id: "cfg", default: { mode: "fast" }, desc: "Runtime fact" },
       {
         kind: "tool",
-        id: "t.prep",
+        id: "t_prep",
         tags: { speed: "fast", stack: ["rust"] },
         cmd: ["true", "$cfg.mode"],
       },
       {
         kind: "gate",
-        id: "g.fast_pass",
-        needs: ["t.prep"],
+        id: "g_fast_pass",
+        needs: ["t_prep"],
         tags: { speed: "fast", stack: ["rust"] },
         cmd: ["true"],
       },
       {
         kind: "gate",
-        id: "g.waived_web",
+        id: "g_waived_web",
         enabled: false,
         on_disabled: "pass",
         tags: { speed: "slow", stack: ["web"] },
@@ -141,29 +141,29 @@ describe("admin lmnop@0.6.1 headless CDP verification (fail-closed)", () => {
       },
       {
         kind: "gate",
-        id: "g.fail",
+        id: "g_fail",
         tags: { speed: "slow" },
         cmd: ["false"],
       },
       {
         kind: "edge",
-        id: "e.quick",
+        id: "e_quick",
         from: "dev",
         on: "quick_check",
         to: "checked",
-        gates: ["g.fast_pass", "g.waived_web"],
+        gates: ["g_fast_pass", "g_waived_web"],
       },
       {
         kind: "edge",
-        id: "e.blocked",
+        id: "e_blocked",
         from: "dev",
         on: "blocked_step",
         to: "verified",
-        gates: ["g.fail"],
+        gates: ["g_fail"],
       },
       {
         kind: "decision",
-        id: "adr.cdp",
+        id: "adr_cdp",
         title: "v0.6.0 CDP fixture",
         reason: "Verify lmnop@0.6.1 Layar + Davis + OTel workbench",
         tags: { scope: "arch" },
@@ -512,9 +512,9 @@ describe("admin lmnop@0.6.1 headless CDP verification (fail-closed)", () => {
         })()`);
 
       assert.equal(fsaAndMcp.passable.length, 1);
-      assert.equal(fsaAndMcp.passable[0].edge, "e.quick");
-      assert.deepEqual(fsaAndMcp.passable[0].waived, ["g.waived_web"]);
-      assert.deepEqual(fsaAndMcp.blockedKeys, ["e.blocked"]);
+      assert.equal(fsaAndMcp.passable[0].edge, "e_quick");
+      assert.deepEqual(fsaAndMcp.passable[0].waived, ["g_waived_web"]);
+      assert.deepEqual(fsaAndMcp.blockedKeys, ["e_blocked"]);
       assert.ok(fsaAndMcp.simTools >= 6);
       assert.equal(fsaAndMcp.badge, "ok");
       assert.match(fsaAndMcp.simLatencyText, /^exert_check · \d/);

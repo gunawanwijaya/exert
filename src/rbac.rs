@@ -5,7 +5,7 @@ use crate::canon::Canon;
 use alloc::format;
 use alloc::string::String;
 
-/// Returns `true` if `action` (e.g. `"admin:save"`, `"mcp:call:x03.size"`, `"step:pending:approve"`) matches any pattern in `allow`.
+/// Returns `true` if `action` (e.g. `"admin:save"`, `"mcp:call:x03_size"`, `"step:pending:approve"`) matches any pattern in `allow`.
 pub fn acl_matches(allow: &[String], action: &str) -> bool {
     allow.iter().any(|pat| glob_matches(pat, action))
 }

@@ -135,6 +135,8 @@ pub struct SessionHub {
     cancels: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
     sse_events: Mutex<VecDeque<(u64, String)>>,
     next_event_id: AtomicU64,
+    sse_notify: Condvar,
+    closed_sessions: Mutex<VecDeque<String>>,
     run_ring: Mutex<RunRing>,
     run_notify: Condvar,
 }
@@ -241,6 +243,8 @@ impl SessionHub {
             cancels: Mutex::new(BTreeMap::new()),
             sse_events: Mutex::new(VecDeque::with_capacity(MAX_SSE_REPLAY)),
             next_event_id: AtomicU64::new(1),
+            sse_notify: Condvar::new(),
+            closed_sessions: Mutex::new(VecDeque::new()),
             run_ring: Mutex::new(RunRing {
                 next_seq: 0,
                 events: VecDeque::with_capacity(MAX_SSE_REPLAY),
@@ -569,14 +573,16 @@ impl SessionHub {
         }
     }
 
-    /// Appends a JSON event payload to the bounded SSE replay ring.
+    /// Appends a JSON event payload to the bounded SSE replay ring and wakes waiting streams.
     pub fn push_sse_event(&self, data: String) -> u64 {
-        let id = self.next_event_id.fetch_add(1, Ordering::Relaxed);
         let mut ring = self.sse_events.lock().expect("sse_events lock");
+        let id = self.next_event_id.fetch_add(1, Ordering::Relaxed);
         if ring.len() >= MAX_SSE_REPLAY {
             ring.pop_front();
         }
         ring.push_back((id, data));
+        drop(ring);
+        self.sse_notify.notify_all();
         id
     }
 
@@ -589,6 +595,61 @@ impl SessionHub {
             .filter(|(id, _)| *id > after_id)
             .cloned()
             .collect()
+    }
+
+    /// Atomically replays buffered SSE events with `id > after_id`, or allocates a fresh monotonic
+    /// priming event ID when no replay events match (or `after_id` is `None`).
+    pub fn open_sse_stream(&self, after_id: Option<u64>) -> (u64, Vec<(u64, String)>) {
+        let ring = self.sse_events.lock().expect("sse_events lock");
+        if let Some(after) = after_id {
+            let replayed: Vec<(u64, String)> =
+                ring.iter().filter(|(id, _)| *id > after).cloned().collect();
+            if let Some((last_id, _)) = replayed.last() {
+                return (*last_id, replayed);
+            }
+        }
+        let priming_id = self.next_event_id.fetch_add(1, Ordering::Relaxed);
+        (priming_id, Vec::new())
+    }
+
+    /// Waits up to `timeout` for a new SSE event (`id > after_id`) or session termination.
+    pub fn wait_sse_events(&self, after_id: u64, session_id: Option<&str>, timeout: Duration) {
+        let ring = self.sse_events.lock().expect("sse_events lock");
+        let ready = |r: &VecDeque<(u64, String)>| {
+            r.back().is_some_and(|(id, _)| *id > after_id)
+                || session_id.is_some_and(|sid| self.is_mcp_session_closed(sid))
+        };
+        if ready(&ring) {
+            return;
+        }
+        let _ = self
+            .sse_notify
+            .wait_timeout_while(ring, timeout, |r| !ready(r));
+    }
+
+    /// Marks an MCP `Mcp-Session-Id` as closed and wakes any standalone `GET /mcp` SSE stream for it.
+    pub fn close_mcp_session(&self, session_id: &str) {
+        let mut closed = self.closed_sessions.lock().expect("closed_sessions lock");
+        if !closed.iter().any(|s| s == session_id) {
+            if closed.len() >= MAX_SSE_REPLAY {
+                closed.pop_front();
+            }
+            closed.push_back(session_id.to_string());
+        }
+        drop(closed);
+        {
+            let _ring = self.sse_events.lock().expect("sse_events lock");
+        }
+        self.sse_notify.notify_all();
+    }
+
+    /// Returns `true` if `session_id` was explicitly terminated via `DELETE /mcp`.
+    pub fn is_mcp_session_closed(&self, session_id: &str) -> bool {
+        self.closed_sessions
+            .lock()
+            .expect("closed_sessions lock")
+            .iter()
+            .any(|s| s == session_id)
     }
 
     /// Returns the latest monotonic sequence number in the bounded live run-event ring.

@@ -347,6 +347,15 @@ fn handle_mcp_http(hub: &SessionHub, stream: &mut TcpStream, req: &HttpReq, acto
                     return;
                 }
             };
+            if let Some(req_sid) = req.headers.get("mcp-session-id")
+                && hub.is_mcp_session_closed(req_sid)
+            {
+                let _ = write_api_resp(
+                    stream,
+                    &ApiResp::err_one(404, "E_SESSION_CLOSED", "MCP session has been terminated"),
+                );
+                return;
+            }
             let sess_id = req
                 .headers
                 .get("mcp-session-id")
@@ -433,22 +442,7 @@ fn handle_mcp_http(hub: &SessionHub, stream: &mut TcpStream, req: &HttpReq, acto
                 );
                 return;
             }
-            let after_id = req
-                .headers
-                .get("last-event-id")
-                .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(0);
-            let mut body = String::new();
-            for (eid, payload) in hub.replay_sse_since(after_id) {
-                body.push_str(&format!("id: {eid}\nevent: message\ndata: {payload}\n\n"));
-            }
-            let resp = ApiResp {
-                status: 200,
-                content_type: "text/event-stream",
-                headers: Vec::new(),
-                body,
-            };
-            let _ = write_api_resp(stream, &resp);
+            handle_mcp_sse(hub, stream, req);
         }
         "DELETE" => {
             if !hub.allows_actor(actor, "mcp:session") {
@@ -458,6 +452,9 @@ fn handle_mcp_http(hub: &SessionHub, stream: &mut TcpStream, req: &HttpReq, acto
                 );
                 return;
             }
+            if let Some(sid) = req.headers.get("mcp-session-id") {
+                hub.close_mcp_session(sid);
+            }
             let _ = write_api_resp(stream, &ApiResp::ok(json!({ "closed": true })));
         }
         _ => {
@@ -466,6 +463,102 @@ fn handle_mcp_http(hub: &SessionHub, stream: &mut TcpStream, req: &HttpReq, acto
                 &ApiResp::err_one(405, "E_METHOD_NOT_ALLOWED", "unsupported /mcp method"),
             );
         }
+    }
+}
+
+fn handle_mcp_sse(hub: &SessionHub, stream: &mut TcpStream, req: &HttpReq) {
+    let sess_id = req.headers.get("mcp-session-id").cloned();
+    if let Some(ref sid) = sess_id
+        && hub.is_mcp_session_closed(sid)
+    {
+        let _ = write_api_resp(
+            stream,
+            &ApiResp::err_one(404, "E_SESSION_CLOSED", "MCP session has been terminated"),
+        );
+        return;
+    }
+
+    let prev = hub.active_sse.fetch_add(1, Ordering::Relaxed);
+    if prev >= MAX_SSE_STREAMS {
+        hub.active_sse.fetch_sub(1, Ordering::Relaxed);
+        let _ = write_api_resp(
+            stream,
+            &ApiResp::err_one(503, "E_SSE_LIMIT", "maximum concurrent SSE streams reached"),
+        );
+        return;
+    }
+    let _guard = SseGuard { hub };
+
+    let mut header = String::from(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n",
+    );
+    if let Some(ref sid) = sess_id {
+        header.push_str(&format!("Mcp-Session-Id: {sid}\r\n"));
+    }
+    header.push_str("Connection: close\r\n\r\n");
+    if stream.write_all(header.as_bytes()).is_err() || stream.flush().is_err() {
+        return;
+    }
+
+    let after_id = req
+        .headers
+        .get("last-event-id")
+        .and_then(|s| s.parse::<u64>().ok());
+    let oneshot = query_param(&req.query, "oneshot").is_some_and(|v| v == "1" || v == "true");
+
+    let (mut cursor_id, replayed) = hub.open_sse_stream(after_id);
+    if replayed.is_empty() {
+        if !oneshot
+            && (write!(stream, "id: {cursor_id}\nretry: 1000\ndata:\n\n").is_err()
+                || stream.flush().is_err())
+        {
+            return;
+        }
+    } else {
+        for (eid, payload) in replayed {
+            cursor_id = cursor_id.max(eid);
+            if write!(stream, "id: {eid}\nevent: message\ndata: {payload}\n\n").is_err() {
+                return;
+            }
+        }
+        if stream.flush().is_err() {
+            return;
+        }
+    }
+
+    if oneshot {
+        return;
+    }
+
+    let mut last_keepalive = std::time::Instant::now();
+    loop {
+        if sess_id
+            .as_deref()
+            .is_some_and(|sid| hub.is_mcp_session_closed(sid))
+        {
+            return;
+        }
+        let events = hub.replay_sse_since(cursor_id);
+        let mut wrote_event = false;
+        for (eid, payload) in events {
+            cursor_id = cursor_id.max(eid);
+            if write!(stream, "id: {eid}\nevent: message\ndata: {payload}\n\n").is_err() {
+                return;
+            }
+            wrote_event = true;
+        }
+        if wrote_event {
+            last_keepalive = std::time::Instant::now();
+            if stream.flush().is_err() {
+                return;
+            }
+        } else if last_keepalive.elapsed() >= Duration::from_secs(5) {
+            last_keepalive = std::time::Instant::now();
+            if stream.write_all(b": keepalive\n\n").is_err() || stream.flush().is_err() {
+                return;
+            }
+        }
+        hub.wait_sse_events(cursor_id, sess_id.as_deref(), Duration::from_millis(500));
     }
 }
 

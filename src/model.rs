@@ -275,7 +275,7 @@ pub enum Record {
     },
     /// Declarative role-based permission list.
     Acl {
-        /// Globally unique role identifier (e.g. `role.admin`).
+        /// Globally unique role identifier (e.g. `role_admin`).
         id: String,
         /// Whether this ACL role is active.
         #[serde(default = "default_true")]

@@ -6,14 +6,14 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 
 | Rule | Gate ID | Enforcement |
 | :--- | :--- | :--- |
-| `X01` | `x01.deps_and_unsafe` | All deps `optional = true`; `otel-core` has 0 deps, `lite` has `serde` + `serde_json` (`#![no_std]`); `unsafe` quarantined to `src/unsafe_*.rs` |
-| `X02` | `x02.sans_io_purity` | Zero `std::fs`, `std::net`, `std::process`, `std::env` in `src/{model,bitset,canon,dag,fsa,rbac,query,otel/ring}.rs` |
+| `X01` | `x01_deps_and_unsafe` | All deps `optional = true`; `otel-core` has 0 deps, `lite` has `serde` + `serde_json` (`#![no_std]`); `unsafe` quarantined to `src/unsafe_*.rs` |
+| `X02` | `x02_sans_io_purity` | Zero `std::fs`, `std::net`, `std::process`, `std::env` in `src/{model,bitset,canon,dag,fsa,rbac,query,otel/ring}.rs` |
 | `X03` | `make size` | Artifact byte budgets (`cli <= 2 MB`, `wasm <= 450 KB`, `admin.min.html <= 256 KiB`) in `target/.cache/exert/bundle/` |
-| `X04` | `x04.unit_and_bench` / `x04.web_unit_bench` / `x04.cov` / `x04.web_cdp` | Rust unit/fuzz/concurrency-load + `otel-parity`, `llvm-cov` (`>= 90%` core, `>= 85%` total lines & funcs), Web unit/fuzz/bench & fail-closed headless Chromium CDP |
-| `X05` | `x05.fmt_clippy_doc` / `x05.web_lint_tsc` | LF line endings, `cargo fmt --check`, `clippy -D warnings`, `rustdoc -D warnings`, Biome `--error-on-warnings`, and `tsc --strict` |
+| `X04` | `x04_unit_and_bench` / `x04_web_unit_bench` / `x04_cov` / `x04_web_cdp` | Rust unit/fuzz/concurrency-load + `otel-parity`, `llvm-cov` (`>= 90%` core, `>= 85%` total lines & funcs), Web unit/fuzz/bench & fail-closed headless Chromium CDP |
+| `X05` | `x05_fmt_clippy_doc` / `x05_web_lint_tsc` | LF line endings, `cargo fmt --check`, `clippy -D warnings`, `rustdoc -D warnings`, Biome `--error-on-warnings`, and `tsc --strict` |
 | `X06` | `make actions` | External GitHub Actions pinned to 40-char commit SHAs |
-| `X07` | `x07.clean_root` | Zero root clutter, retired legacy files (`web/api.d.ts`, `web/icons.js`), or blank lines in `.exert.jsonl` |
-| `X08` | `x08.living_docs` | 1:1 parity between `README.md`, `QUALITY.md`, `schemas/openapi.admin.json`, and `target/.cache/exert/fragments/*.md` |
+| `X07` | `x07_clean_root` | Zero root clutter, retired legacy files (`web/api.d.ts`, `web/icons.js`), or blank lines in `.exert.jsonl` |
+| `X08` | `x08_living_docs` | 1:1 parity between `README.md`, `QUALITY.md`, `schemas/openapi.admin.json`, and `target/.cache/exert/fragments/*.md` |
 
 ## 1.5 Rust Coverage (`unit-cover-rust.md`)
 
@@ -21,16 +21,16 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | File | Line % | Region % | Funcs % | Missed Lines |
 | :--- | ---: | ---: | ---: | ---: |
 | `src/bitset.rs` | 93.26% | 92.33% | 97.44% | 23 |
-| `src/canon.rs` | 95.38% | 93.36% | 88.24% | 28 |
+| `src/canon.rs` | 95.51% | 93.50% | 88.89% | 28 |
 | `src/conv/asl.rs` | 96.86% | 95.49% | 76.92% | 7 |
 | `src/conv/bpmn.rs` | 97.30% | 97.45% | 100.00% | 5 |
 | `src/conv/cmmn.rs` | 94.63% | 93.33% | 75.00% | 8 |
 | `src/conv/dmn.rs` | 99.32% | 99.31% | 100.00% | 1 |
-| `src/conv/gha.rs` | 96.32% | 94.51% | 78.57% | 6 |
+| `src/conv/gha.rs` | 94.92% | 92.82% | 81.25% | 9 |
 | `src/conv/mod.rs` | 96.43% | 88.30% | 75.00% | 3 |
 | `src/conv/xml.rs` | 98.21% | 98.36% | 100.00% | 1 |
 | `src/dag.rs` | 88.75% | 88.12% | 76.19% | 45 |
-| `src/fsa.rs` | 87.82% | 86.87% | 97.62% | 99 |
+| `src/fsa.rs` | 87.95% | 86.98% | 97.62% | 98 |
 | `src/main.rs` | 77.41% | 72.58% | 70.00% | 122 |
 | `src/model.rs` | 100.00% | 100.00% | 100.00% | 0 |
 | `src/otel/mod.rs` | 92.72% | 89.58% | 90.00% | 26 |
@@ -41,16 +41,16 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `src/runner.rs` | 85.92% | 84.15% | 91.89% | 77 |
 | `src/serve/admin_api.rs` | 79.30% | 78.12% | 81.40% | 106 |
 | `src/serve/auth.rs` | 92.44% | 88.49% | 94.12% | 9 |
-| `src/serve/env_store.rs` | 73.54% | 73.20% | 73.91% | 68 |
-| `src/serve/http.rs` | 79.78% | 76.30% | 79.31% | 90 |
+| `src/serve/env_store.rs` | 73.93% | 73.60% | 73.91% | 67 |
+| `src/serve/http.rs` | 78.75% | 75.85% | 81.82% | 112 |
 | `src/serve/mcp_rpc.rs` | 96.85% | 94.64% | 86.36% | 10 |
-| `src/serve/mcp_tools.rs` | 85.30% | 83.99% | 84.21% | 61 |
+| `src/serve/mcp_tools.rs` | 85.71% | 84.10% | 84.21% | 59 |
 | `src/serve/mcp_upstream.rs` | 77.39% | 80.87% | 64.71% | 52 |
 | `src/serve/mod.rs` | 75.16% | 71.51% | 33.33% | 38 |
-| `src/serve/session.rs` | 89.01% | 86.53% | 89.23% | 51 |
+| `src/serve/session.rs` | 90.04% | 87.52% | 89.47% | 54 |
 | `src/serve/stdio.rs` | 66.67% | 64.71% | 50.00% | 8 |
 | `src/unsafe_ffi.rs` | 88.48% | 89.55% | 100.00% | 19 |
-| **all rust files** | **87.79%** | **85.44%** | **85.84%** | **1029** |
+| **all rust files** | **87.78%** | **85.41%** | **86.09%** | **1053** |
 <!-- /unit-cover-rust.md -->
 
 ## 2. Artifact Size Budgets (`bench-size.md`)
@@ -58,9 +58,9 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- bench-size.md -->
 | Artifact | Raw Size | Gzip (L9) | Budget |
 | :--- | ---: | ---: | ---: |
-| `exert` (release CLI) | **`1,403,488 B`** | `659,707 B` | `<= 2,000,000 B` |
-| `exert.wasm` (`wasm32` `ffi`) | **`398,114 B`** | `132,265 B` | `<= 450,000 B` |
-| `admin.min.html` (`web/admin/` + `lmnop@0.6.1`) | **`244,769 B`** | `81,844 B` | `<= 262,144 B` |
+| `exert` (release CLI) | **`1,408,760 B`** | `661,904 B` | `<= 2,000,000 B` |
+| `exert.wasm` (`wasm32` `ffi`) | **`398,440 B`** | `132,447 B` | `<= 450,000 B` |
+| `admin.min.html` (`web/admin/` + `lmnop@0.6.1`) | **`244,926 B`** | `81,907 B` | `<= 262,144 B` |
 <!-- /bench-size.md -->
 
 ## 3. Core Benchmarks (`bench-exert-core.md`)
@@ -68,9 +68,9 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- bench-exert-core.md -->
 | Workload | Throughput | Elapsed | Detail |
 | :--- | ---: | ---: | :--- |
-| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `153 runs/s` | `326.62 ms` | `fp=5bcdb061` |
-| 2. Two-phase FSA step (2000 transitions) | `42,778 steps/s` | `46.75 ms` | `gates+effects=2` |
-| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `59 queries/s` | `3414.92 ms` | `SmallBitSet` |
+| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `50 runs/s` | `995.48 ms` | `fp=5bcdb061` |
+| 2. Two-phase FSA step (2000 transitions) | `20,444 steps/s` | `97.83 ms` | `gates+effects=2` |
+| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `49 queries/s` | `4101.64 ms` | `SmallBitSet` |
 <!-- /bench-exert-core.md -->
 
 ## 4. Core Unit, Fuzz & Concurrency Matrix (`unit-exert-core.md`)
@@ -138,6 +138,8 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `mcp_unit` | Positive | `session_hub_run_ring_condvar_and_eviction` |
 | `mcp_unit` | Positive | `positive_and_negative_mcp_explicit_env_file_fails_closed` |
 | `mcp_unit` | Positive | `positive_mcp_tool_result_does_not_duplicate_full_json_payload` |
+| `mcp_unit` | Positive | `positive_and_negative_mcp_canonical_tool_names_and_rbac` |
+| `mcp_unit` | Positive | `positive_and_negative_mcp_standalone_sse_stream_priming_push_and_close` |
 | `conv_unit` | Positive | `positive_bpmn_roundtrip_and_cross_format_to_asl` |
 | `conv_unit` | Positive | `positive_dmn_roundtrip_preserves_hit_order_priority` |
 | `conv_unit` | Positive | `positive_cmmn_roundtrip_preserves_sentries_and_plan_items` |
@@ -165,7 +167,7 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `is_valid_tag_slug` | `fn` | `src/bitset.rs` | Returns `true` if `raw` matches the canonical lowercase tag slug `^[a-z][a-z0-9_-]*$`. |
 | `TagInterner` | `struct` | `src/bitset.rs` | Interns `(tag_key, tag_value)` pairs into dense `SmallBitSet` bit indices and guards axis consistency. |
 | `FilterOp` | `enum` | `src/bitset.rs` | Comparison operator for a `-F / --filter` predicate. |
-| `FilterExpr` | `struct` | `src/bitset.rs` | Parsed filter expression (`speed=fast`, `stack=rust,web`, `speed!=slow`, `@kind=gate`, `@id=x04.*`, `@enabled=true`). |
+| `FilterExpr` | `struct` | `src/bitset.rs` | Parsed filter expression (`speed=fast`, `stack=rust,web`, `speed!=slow`, `@kind=gate`, `@id=x04_*`, `@enabled=true`). |
 | `glob_matches` | `fn` | `src/bitset.rs` | Simple wildcard matcher supporting `*`, `prefix*`, `*suffix`, or exact match. |
 | `SourceDoc` | `struct` | `src/canon.rs` | One `.exert.jsonl` source buffer paired with its display filename and resolved base root. |
 | `StateNode` | `struct` | `src/canon.rs` | Compiled optional explicit `state` circuit-breaker inside [`Canon`]. |
@@ -176,6 +178,7 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `CompiledActorAcl` | `struct` | `src/canon.rs` | Precompiled per-actor permission bitset and wildcard fallback patterns. |
 | `CompiledAclIndex` | `struct` | `src/canon.rs` | Precompiled O(1) bitset RBAC index over all active `acl` and `actor` records in a [`Canon`]. |
 | `Canon` | `struct` | `src/canon.rs` | Immutable compiled rule & workflow canon parsed from one or more `.exert.jsonl` files. |
+| `is_valid_record_id` | `fn` | `src/canon.rs` | Returns `true` if `raw` matches the canonical record ID `^[a-zA-Z][a-zA-Z0-9_-]{0,31}$`. |
 | `stage_disabled_row` | `fn` | `src/canon.rs` | Validates a single JSONL row string, forces `"enabled": false`, and strips any `"on_disabled"` waiver for safe AI staging. |
 | `from_asl` | `fn` | `src/conv/asl.rs` | Imports an Amazon States Language (ASL) JSON state machine into canonical Exert records. |
 | `to_asl` | `fn` | `src/conv/asl.rs` | Exports canonical Exert records to Amazon States Language (ASL) JSON. |
@@ -234,7 +237,7 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `neighbors_of` | `fn` | `src/query.rs` | Computes the 1-hop bidirectional DAG/FSA/RBAC neighborhood of `target_id`. |
 | `query_canon` | `fn` | `src/query.rs` | Searches `canon` records using keyword terms, kind filters, bitset tag filters, and optional 1-hop neighbors. |
 | `read_node_resource` | `fn` | `src/query.rs` | Returns a rich single-node summary (`loc`, `record`, `deps`, `needs`, `neighbors`) for `exert://node/{id}`. |
-| `acl_matches` | `fn` | `src/rbac.rs` | Returns `true` if `action` (e.g. `"admin:save"`, `"mcp:call:x03.size"`, `"step:pending:approve"`) matches any pattern in `allow`. |
+| `acl_matches` | `fn` | `src/rbac.rs` | Returns `true` if `action` (e.g. `"admin:save"`, `"mcp:call:x03_size"`, `"step:pending:approve"`) matches any pattern in `allow`. |
 | `actor_allows` | `fn` | `src/rbac.rs` | Checks whether `actor_id` is permitted to perform `action` via `canon`'s precompiled O(1) bitset ACL index. |
 | `actor_allows_tool` | `fn` | `src/rbac.rs` | Checks whether `actor_id` is permitted to invoke MCP tool `tool_id` (`mcp:call:<tool_id>`). |
 | `actor_allows_probe` | `fn` | `src/rbac.rs` | Checks whether `actor_id` is permitted to probe outgoing transitions from `state` (`probe:<state>`). |
@@ -247,7 +250,7 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `parse_tag_limit_arg` | `fn` | `src/runner.rs` | Parses a CLI `--limit <key>=<value>:<N>` override (`N` in `1..=MAX_JOBS`). |
 | `ActiveNode` | `struct` | `src/runner.rs` | Active running node snapshot emitted in lifecycle and heartbeat events. |
 | `RunEvent` | `enum` | `src/runner.rs` | Real-time lifecycle event emitted by [`run_session_observed`] and [`run_session_traced_observed`]. |
-| `format_active_nodes` | `fn` | `src/runner.rs` | Formats active nodes as a compact comma-separated status string (`x04.fuzz 12.0s, x04.cov 3.1s`). |
+| `format_active_nodes` | `fn` | `src/runner.rs` | Formats active nodes as a compact comma-separated status string (`x04_fuzz 12.0s, x04_cov 3.1s`). |
 | `run_session_jobs` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] honoring `meta.tag_limits`. |
 | `run_session_observed` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] with continuous `Check` dispatch, `tag_limits`, and a live [`RunEvent`] observer. |
 | `run_session_traced` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] honoring `meta.tag_limits` and emits live per-node OTel telemetry. |

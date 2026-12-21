@@ -471,7 +471,7 @@ pub enum RunEvent {
     },
 }
 
-/// Formats active nodes as a compact comma-separated status string (`x04.fuzz 12.0s, x04.cov 3.1s`).
+/// Formats active nodes as a compact comma-separated status string (`x04_fuzz 12.0s, x04_cov 3.1s`).
 pub fn format_active_nodes(active: &[ActiveNode]) -> String {
     active
         .iter()

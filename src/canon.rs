@@ -466,6 +466,18 @@ fn validate_tag_limit_entry(
     Ok(())
 }
 
+/// Returns `true` if `raw` matches the canonical record ID `^[a-zA-Z][a-zA-Z0-9_-]{0,31}$`.
+pub fn is_valid_record_id(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.is_empty() || bytes.len() > 32 {
+        return false;
+    }
+    bytes[0].is_ascii_alphabetic()
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+}
+
 fn record_meta(rec: &Record) -> Option<(&str, bool, &TagMap)> {
     match rec {
         Record::Meta { .. } => None,
@@ -659,12 +671,19 @@ impl Canon {
 
                 let mut tag_bits = SmallBitSet::new();
                 if let Some((id, is_override, tags)) = record_meta(&rec) {
-                    if id.trim().is_empty() {
-                        errors.push(ExertError::new(
-                            "E_SCHEMA_ID",
-                            Some(loc.clone()),
-                            "record 'id' must be non-empty",
-                        ));
+                    if !is_valid_record_id(id) {
+                        errors.push(
+                            ExertError::new(
+                                "E_SCHEMA_ID",
+                                Some(loc.clone()),
+                                format!(
+                                    "invalid record id '{id}': must match ^[a-zA-Z][a-zA-Z0-9_-]{{0,31}}$"
+                                ),
+                            )
+                            .with_hint(
+                                "use 1..=32 ASCII chars starting with a letter using only letters, digits, '_' or '-' (e.g. 'x03_size', 'x08-living_docs')",
+                            ),
+                        );
                         continue;
                     }
                     if let Some(prev_loc) = id_locs.get(id)

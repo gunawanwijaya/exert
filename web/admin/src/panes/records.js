@@ -138,15 +138,15 @@ function makeKindTemplate(kind) {
       desc: "New tool",
     },
     state: { kind: "state", id: `state_${s}`, desc: "New state" },
-    edge: { kind: "edge", id: `edge.${s}`, from: "dev", on: `ev_${s}`, to: "dev", gates: [] },
-    decision: { kind: "decision", id: `adr.${s}`, title: "New decision", reason: "" },
+    edge: { kind: "edge", id: `edge_${s}`, from: "dev", on: `ev_${s}`, to: "dev", gates: [] },
+    decision: { kind: "decision", id: `adr_${s}`, title: "New decision", reason: "" },
     acl: { kind: "acl", id: `role_${s}`, allow: ["admin:read"] },
     actor: { kind: "actor", id: `actor_${s}`, roles: [], token_env: "EXERT_TOKEN" },
   };
   return JSON.stringify(
     map[kind] ?? {
       kind: "gate",
-      id: `g.new_${s}`,
+      id: `g_new_${s}`,
       tags: { speed: "fast" },
       cmd: ["true"],
       desc: "New gate",

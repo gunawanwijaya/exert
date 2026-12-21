@@ -3,7 +3,7 @@
 <!-- doc-badges.md -->
 [![CI](https://github.com/gunawanwijaya/exert/actions/workflows/ci.yml/badge.svg)](https://github.com/gunawanwijaya/exert/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/badge/release-v0.7.0-orange)](https://github.com/gunawanwijaya/exert/releases)
-[![Coverage](https://img.shields.io/badge/exert%20cov-87.79%25-brightgreen)](./QUALITY.md)
+[![Coverage](https://img.shields.io/badge/exert%20cov-87.78%25-brightgreen)](./QUALITY.md)
 [![no_std](https://img.shields.io/badge/lite%20%2B%20otel--core-no__std%20%2B%20wasm32-blue)](./docs/exert.md)
 [![Unsafe](https://img.shields.io/badge/unsafe-quarantined-success)](./.exert.jsonl)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
@@ -135,9 +135,9 @@ Prebuilt binaries and bundles are staged as draft GitHub Releases (`*-*` pre-rel
 <!-- bench-size.md -->
 | Artifact | Raw Size | Gzip (L9) | Budget |
 | :--- | ---: | ---: | ---: |
-| `exert` (release CLI) | **`1,403,488 B`** | `659,707 B` | `<= 2,000,000 B` |
-| `exert.wasm` (`wasm32` `ffi`) | **`398,114 B`** | `132,265 B` | `<= 450,000 B` |
-| `admin.min.html` (`web/admin/` + `lmnop@0.6.1`) | **`244,769 B`** | `81,844 B` | `<= 262,144 B` |
+| `exert` (release CLI) | **`1,408,760 B`** | `661,904 B` | `<= 2,000,000 B` |
+| `exert.wasm` (`wasm32` `ffi`) | **`398,440 B`** | `132,447 B` | `<= 450,000 B` |
+| `admin.min.html` (`web/admin/` + `lmnop@0.6.1`) | **`244,926 B`** | `81,907 B` | `<= 262,144 B` |
 <!-- /bench-size.md -->
 
 ## Core Benchmarks
@@ -145,9 +145,9 @@ Prebuilt binaries and bundles are staged as draft GitHub Releases (`*-*` pre-rel
 <!-- bench-exert-core.md -->
 | Workload | Throughput | Elapsed | Detail |
 | :--- | ---: | ---: | :--- |
-| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `153 runs/s` | `326.62 ms` | `fp=5bcdb061` |
-| 2. Two-phase FSA step (2000 transitions) | `42,778 steps/s` | `46.75 ms` | `gates+effects=2` |
-| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `59 queries/s` | `3414.92 ms` | `SmallBitSet` |
+| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `50 runs/s` | `995.48 ms` | `fp=5bcdb061` |
+| 2. Two-phase FSA step (2000 transitions) | `20,444 steps/s` | `97.83 ms` | `gates+effects=2` |
+| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `49 queries/s` | `4101.64 ms` | `SmallBitSet` |
 <!-- /bench-exert-core.md -->
 
 Enforced gates: **`X01`** deps/unsafe quarantine, **`X02`** sans-I/O purity, **`X03`** artifact budgets, **`X04`** unit/fuzz/CDP/coverage, **`X05`** fmt/clippy/lint/tsc, **`X06`** SHA-pinned Actions, **`X07`** clean root, **`X08`** living-doc parity. Full ledger in [`QUALITY.md`](./QUALITY.md).

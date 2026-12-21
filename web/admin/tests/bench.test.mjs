@@ -12,17 +12,17 @@ function buildSyntheticCanon(count) {
     const speed = i % 2 === 0 ? "fast" : "slow";
     if (mod === 0) {
       lines.push(
-        `{"kind":"gate","id":"g.${i}","needs":["t.${Math.max(3, i - 1)}"],"tags":{"speed":"${speed}","stack":["rust"]},"cmd":["true"]}`,
+        `{"kind":"gate","id":"g_${i}","needs":["t_${Math.max(3, i - 1)}"],"tags":{"speed":"${speed}","stack":["rust"]},"cmd":["true"]}`,
       );
     } else if (mod === 1) {
-      lines.push(`{"kind":"fact","id":"f.${i}","default":{"threshold":90,"tag":"v${i}"}}`);
+      lines.push(`{"kind":"fact","id":"f_${i}","default":{"threshold":90,"tag":"v${i}"}}`);
     } else if (mod === 2) {
       lines.push(
-        `{"kind":"edge","id":"e.${i}","from":"dev","on":"ev_${i}","to":"checked","gates":["g.${Math.max(4, i - 2)}"]}`,
+        `{"kind":"edge","id":"e_${i}","from":"dev","on":"ev_${i}","to":"checked","gates":["g_${Math.max(4, i - 2)}"]}`,
       );
     } else {
       lines.push(
-        `{"kind":"tool","id":"t.${i}","tags":{"speed":"${speed}"},"cmd":["bin/tool","$f.${Math.max(1, i - 2)}"]}`,
+        `{"kind":"tool","id":"t_${i}","tags":{"speed":"${speed}"},"cmd":["bin/tool","$f_${Math.max(1, i - 2)}"]}`,
       );
     }
   }
@@ -62,7 +62,7 @@ describe("admin/src_highlight & src_graph performance benchmarks", () => {
   const saved500 = buildSyntheticCanon(500);
   const edited100 = (() => {
     const arr = saved100.split("\n");
-    arr.splice(25, 0, '{"kind":"gate","id":"g.inserted","tags":{"speed":"fast"},"cmd":["true"]}');
+    arr.splice(25, 0, '{"kind":"gate","id":"g_inserted","tags":{"speed":"fast"},"cmd":["true"]}');
     const modRec = JSON.parse(arr[60]);
     modRec.enabled = false;
     arr[60] = JSON.stringify(modRec);

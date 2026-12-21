@@ -986,12 +986,20 @@ export function mountMcpArgsPane(ctx) {
               ctx.scope.mcpLatency = `${(performance.now() - t0).toFixed(1)} ms`;
               const isErr = Boolean(resp?.result?.isError || resp?.error);
               ctx.scope.mcpStatus = isErr ? "error" : "ok";
-              const structured = resp?.result?.structuredContent;
-              ctx.scope.mcpStructuredText = JSON.stringify(
-                structured ?? resp?.result ?? resp,
-                null,
-                2,
-              );
+              let decoded = resp?.result?.structuredContent;
+              if (decoded === undefined) {
+                const firstText = resp?.result?.content?.[0]?.text;
+                if (typeof firstText === "string") {
+                  try {
+                    decoded = JSON.parse(firstText);
+                  } catch {
+                    decoded = firstText;
+                  }
+                } else {
+                  decoded = resp?.result ?? resp;
+                }
+              }
+              ctx.scope.mcpStructuredText = JSON.stringify(decoded, null, 2);
               ctx.scope.mcpRawText = JSON.stringify(resp, null, 2);
               ctx.scope.refreshOtel?.();
             } catch (err) {

@@ -19,6 +19,7 @@ export const KNOWN_KINDS = new Set([
 
 const ENV_KEY_RE = /^[A-Z_][A-Z0-9_]*$/;
 const TAG_SLUG_RE = /^[a-z][a-z0-9_-]*$/;
+const RECORD_ID_RE = /^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/;
 
 /**
  * Format 1-based line number dynamically padded to totalLines width.
@@ -324,9 +325,13 @@ export function validateCanonLines(raw) {
         if (!("id" in rec)) {
           const sp = findFieldSpan(line, "kind", "value");
           diags.push({ lineIndex: i, ...sp, message: `${kind} requires an 'id' field` });
-        } else if (typeof rec.id !== "string" || rec.id.length === 0) {
+        } else if (typeof rec.id !== "string" || !RECORD_ID_RE.test(rec.id)) {
           const sp = findFieldSpan(line, "id", "value");
-          diags.push({ lineIndex: i, ...sp, message: `${kind} 'id' must be a non-empty string` });
+          diags.push({
+            lineIndex: i,
+            ...sp,
+            message: `${kind} 'id' must match ^[a-zA-Z][a-zA-Z0-9_-]{0,31}$`,
+          });
         }
         validateTagsField(line, i, rec.tags, axisModes, diags);
       }

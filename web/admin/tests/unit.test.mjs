@@ -53,6 +53,20 @@ describe("admin/src_highlight v0.6.0 unit & negative guards", () => {
     assert.ok(diags.some((d) => d.lineIndex === 5 && d.message.includes("strict XOR")));
     assert.ok(diags.some((d) => d.lineIndex === 6 && d.message.includes("edge 'on'")));
     assert.ok(diags.some((d) => d.lineIndex === 6 && d.message.includes("edge missing 'to'")));
+
+    const idChecks = [
+      '{"kind":"tool","id":"x03.size","cmd":["true"]}',
+      '{"kind":"fact","id":"1bad"}',
+      '{"kind":"fact","id":"a23456789012345678901234567890123"}',
+      '{"kind":"gate","id":"x08-living_docs","cmd":["true"]}',
+      '{"kind":"tool","id":"x03_size","cmd":["true"]}',
+    ].join("\n");
+    const idDiags = validateCanonLines(idChecks);
+    assert.equal(idDiags.length, 3);
+    assert.deepEqual(
+      idDiags.map((d) => d.lineIndex),
+      [0, 1, 2],
+    );
   });
 
   it("computes inline diff spans and LCS line diffs without shift-marking", () => {
@@ -87,29 +101,29 @@ describe("admin/src_graph lmnop/davis/da/topology layout & spotlight", () => {
       '{"kind":"meta","root":"."}',
       '{"kind":"state","id":"dev","tags":{"stage":"open"}}',
       '{"kind":"fact","id":"cfg","default":1}',
-      '{"kind":"tool","id":"t.build","cmd":["build","$cfg"],"tags":{"speed":"fast","stack":["rust"]}}',
-      '{"kind":"gate","id":"g.lint","needs":["t.build"],"cmd":["lint"],"tags":{"speed":"fast","stack":["rust","web"]}}',
-      '{"kind":"gate","id":"g.slow","cmd":["slow"],"enabled":false,"on_disabled":"pass","tags":{"speed":"slow","stack":["web"]}}',
-      '{"kind":"edge","id":"e.pre","from":"dev","on":"pre","to":"ready","gates":["g.lint"],"fault_to":"failed"}',
-      '{"kind":"acl","id":"role.admin","allow":["admin:*"]}',
-      '{"kind":"actor","id":"actor.dev","roles":["role.admin"],"token_env":"BOT_SHA"}',
+      '{"kind":"tool","id":"t_build","cmd":["build","$cfg"],"tags":{"speed":"fast","stack":["rust"]}}',
+      '{"kind":"gate","id":"g_lint","needs":["t_build"],"cmd":["lint"],"tags":{"speed":"fast","stack":["rust","web"]}}',
+      '{"kind":"gate","id":"g_slow","cmd":["slow"],"enabled":false,"on_disabled":"pass","tags":{"speed":"slow","stack":["web"]}}',
+      '{"kind":"edge","id":"e_pre","from":"dev","on":"pre","to":"ready","gates":["g_lint"],"fault_to":"failed"}',
+      '{"kind":"acl","id":"role_admin","allow":["admin:*"]}',
+      '{"kind":"actor","id":"actor_dev","roles":["role_admin"],"token_env":"BOT_SHA"}',
     ].join("\n");
 
     const idx = indexCanonGraph(sample);
     assert.ok(idx.nodes.has("state:dev"));
     assert.ok(idx.nodes.has("state:failed"));
     assert.ok(
-      idx.edges.some((e) => e.from === "fact:cfg" && e.to === "tool:t.build" && e.rel === "reads"),
+      idx.edges.some((e) => e.from === "fact:cfg" && e.to === "tool:t_build" && e.rel === "reads"),
     );
     assert.ok(
-      idx.edges.some((e) => e.from === "tool:t.build" && e.to === "gate:g.lint" && e.needs),
+      idx.edges.some((e) => e.from === "tool:t_build" && e.to === "gate:g_lint" && e.needs),
     );
-    assert.ok(idx.edges.some((e) => e.from === "edge:e.pre" && e.to === "state:failed" && e.fault));
-    assert.ok(idx.edges.some((e) => e.from === "actor:actor.dev" && e.to === "acl:role.admin"));
+    assert.ok(idx.edges.some((e) => e.from === "edge:e_pre" && e.to === "state:failed" && e.fault));
+    assert.ok(idx.edges.some((e) => e.from === "actor:actor_dev" && e.to === "acl:role_admin"));
 
     const activeTags = new Map([["speed", new Set(["fast"])]]);
-    const gLint = idx.nodes.get("gate:g.lint");
-    const gSlow = idx.nodes.get("gate:g.slow");
+    const gLint = idx.nodes.get("gate:g_lint");
+    const gSlow = idx.nodes.get("gate:g_slow");
     assert.ok(gLint && gSlow);
     assert.equal(nodeMatchesTagFilter(gLint, activeTags), true);
     assert.equal(nodeMatchesTagFilter(gSlow, activeTags), false);
@@ -118,13 +132,13 @@ describe("admin/src_graph lmnop/davis/da/topology layout & spotlight", () => {
       layer: "all",
       activeTags,
       gateStatus: new Map([
-        ["g.lint", "pass"],
-        ["g.slow", "waived"],
+        ["g_lint", "pass"],
+        ["g_slow", "waived"],
       ]),
     });
     assert.ok(built.layout.nodes.length >= 9);
-    const slowNode = built.layout.nodes.find((n) => n.id === "gate:g.slow");
-    const lintNode = built.layout.nodes.find((n) => n.id === "gate:g.lint");
+    const slowNode = built.layout.nodes.find((n) => n.id === "gate:g_slow");
+    const lintNode = built.layout.nodes.find((n) => n.id === "gate:g_lint");
     assert.ok(slowNode?.class?.includes("is-dimmed"));
     assert.ok(slowNode?.class?.includes("is-waived"));
     assert.ok(lintNode?.class?.includes("is-pass"));
@@ -196,12 +210,12 @@ describe("admin/client contextual error handling & Phase B telemetry", () => {
     assert.equal(formatCheckTiming(420, 420), "420ms");
     assert.equal(formatCheckTiming(0, 0), "0ms");
 
-    const idx = indexCanonGraph('{"kind":"gate","id":"g.live","cmd":["true"]}\n');
+    const idx = indexCanonGraph('{"kind":"gate","id":"g_live","cmd":["true"]}\n');
     const built = buildGraphLayout(idx, {
-      gateStatus: new Map([["g.live", "running"]]),
+      gateStatus: new Map([["g_live", "running"]]),
     });
-    const node = built.layout.nodes.find((n) => n.label === "g.live");
-    assert.ok(node, "expected g.live graph node");
+    const node = built.layout.nodes.find((n) => n.label === "g_live");
+    assert.ok(node, "expected g_live graph node");
     assert.ok(String(node.class ?? "").includes("is-running"));
   });
 

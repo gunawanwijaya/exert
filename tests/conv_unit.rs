@@ -168,8 +168,8 @@ fn positive_gha_roundtrip_preserves_steps_and_needs() {
     assert_eq!(detect_format(SAMPLE_GHA).unwrap(), Format::Gha);
     let exert_jsonl = transduce(SAMPLE_GHA, None, Format::Exert).expect("gha->exert");
     let canon = assert_valid_exert(&exert_jsonl);
-    assert!(canon.execs.contains_key("build.test"));
-    assert!(canon.execs.contains_key("deploy.ship"));
+    assert!(canon.execs.contains_key("build_test"));
+    assert!(canon.execs.contains_key("deploy_ship"));
     assert!(
         canon
             .edges

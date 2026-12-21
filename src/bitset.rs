@@ -422,7 +422,7 @@ pub enum FilterOp {
     Ne,
 }
 
-/// Parsed filter expression (`speed=fast`, `stack=rust,web`, `speed!=slow`, `@kind=gate`, `@id=x04.*`, `@enabled=true`).
+/// Parsed filter expression (`speed=fast`, `stack=rust,web`, `speed!=slow`, `@kind=gate`, `@id=x04_*`, `@enabled=true`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilterExpr {
     /// Tag key or reserved `@kind` / `@id` / `@enabled` selector.

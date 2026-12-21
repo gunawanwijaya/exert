@@ -60,12 +60,12 @@ fn positive_cli_folder_meta_root_validate_and_out_file() {
 
     fs::write(
         rules.join("a.jsonl"),
-        "{\"kind\":\"meta\",\"root\":\"../app_a\"}\n{\"kind\":\"gate\",\"id\":\"a.has_file\",\"tags\":{\"speed\":\"fast\",\"stack\":[\"rust\"]},\"cmd\":[\"test\",\"-f\",\"marker_a.txt\"]}\n",
+        "{\"kind\":\"meta\",\"root\":\"../app_a\"}\n{\"kind\":\"gate\",\"id\":\"a_has_file\",\"tags\":{\"speed\":\"fast\",\"stack\":[\"rust\"]},\"cmd\":[\"test\",\"-f\",\"marker_a.txt\"]}\n",
     )
     .unwrap();
     fs::write(
         rules.join("b.jsonl"),
-        "{\"kind\":\"meta\",\"root\":\"../app_b\"}\n{\"kind\":\"gate\",\"id\":\"b.has_file\",\"tags\":{\"speed\":\"slow\",\"stack\":[\"web\"]},\"cmd\":[\"test\",\"-f\",\"marker_b.txt\"]}\n",
+        "{\"kind\":\"meta\",\"root\":\"../app_b\"}\n{\"kind\":\"gate\",\"id\":\"b_has_file\",\"tags\":{\"speed\":\"slow\",\"stack\":[\"web\"]},\"cmd\":[\"test\",\"-f\",\"marker_b.txt\"]}\n",
     )
     .unwrap();
 
@@ -74,7 +74,7 @@ fn positive_cli_folder_meta_root_validate_and_out_file() {
     let vj: Value = serde_json::from_slice(&val.stdout).unwrap();
     assert_eq!(vj["data"]["gates"], 2);
 
-    // Filtered run (-F speed=fast -j 2) executes only a.has_file
+    // Filtered run (-F speed=fast -j 2) executes only a_has_file
     let filtered = bin()
         .args(["-f"])
         .arg(&rules)
@@ -83,7 +83,7 @@ fn positive_cli_folder_meta_root_validate_and_out_file() {
         .unwrap();
     assert!(filtered.status.success());
     let fj: Value = serde_json::from_slice(&filtered.stdout).unwrap();
-    assert_eq!(fj["data"]["passed"], serde_json::json!(["a.has_file"]));
+    assert_eq!(fj["data"]["passed"], serde_json::json!(["a_has_file"]));
 
     // Full parallel run + write to -o
     let out_file = dir.join("report.json");
