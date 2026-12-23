@@ -21,6 +21,8 @@ This root README is the **at-a-glance checkpoint for `v0.7.0`**. Philosophy, sha
 | :--- | :--- | :--- |
 | **[`docs/exert.md`](./docs/exert.md)** | Crate topology, `.exert.jsonl` v0.7 semantics, philosophy, quirks & non-goals | `no_std` feature DAG, whole-token bindings, `jobs <= 32`, `tag_limits` |
 | **[`docs/web-admin.md`](./docs/web-admin.md)** | Single-file `lmnop@0.6.1` Admin Workbench (`admin.min.html`) | Loopback-only, CSRF + CAS `409`, `event: run` SSE, `<= 262,144 B` |
+| **[`docs/law-engine.md`](./docs/law-engine.md)** | Law vs. Runtime contract, delegation model, provenance & `v0.8.0` spec | Zero embedded DSLs, `override`/`E_DUP_ID`, `canon_sha`/`auth_sha`, `traceparent` |
+| **[`docs/releases.md`](./docs/releases.md)** | Single-crate feature profiles, hard budgets & draft-release checklist | `cli <= 2 MB`, `wasm <= 450 KB`, `admin <= 256 KiB`, `musl` CI profile |
 | **[`QUALITY.md`](./QUALITY.md)** | Auto-synced coverage, artifact budgets, benchmarks & test matrix | 8 `X01`–`X08` gates, `>= 85%` cov, `0` browser errors in CDP |
 | **[`schemas/openapi.admin.json`](./schemas/openapi.admin.json)** | Single-truth OpenAPI 3.1.0 contract for `/admin/*` | Strict `deny_unknown_fields`, `ExertError.hint` |
 
@@ -111,6 +113,8 @@ exert serve --stdio                           # Strict JSON-RPC 2.0 stdio MCP se
 
 - **Architecture & Operations Manual:** [`docs/exert.md`](./docs/exert.md)
 - **Admin Workbench Manual:** [`docs/web-admin.md`](./docs/web-admin.md)
+- **Law Engine & `v0.8.0` Contract:** [`docs/law-engine.md`](./docs/law-engine.md)
+- **Release Profiles & Checklist:** [`docs/releases.md`](./docs/releases.md)
 - **OpenAPI 3.1.0 Admin Contract:** [`schemas/openapi.admin.json`](./schemas/openapi.admin.json)
 - **JSONL Schema (Draft 2020-12):** [`schemas/exert.v1.json`](./schemas/exert.v1.json)
 - **Runnable Examples:** [`examples/`](./examples/README.md) (`cli-fsa`, `rust-lib`, `wasm-node`, `mcp-serve`)
@@ -130,25 +134,9 @@ Prebuilt binaries and bundles are staged as draft GitHub Releases (`*-*` pre-rel
 | `admin.min.html` | `web/admin/` + `lmnop@0.6.1` | Self-contained Admin Workbench |
 | `SHA256SUMS` | All staged release assets | SHA-256 checksum manifest |
 
-## Artifact Size Budgets
+## Artifact Size & Quality Budgets
 
-<!-- bench-size.md -->
-| Artifact | Raw Size | Gzip (L9) | Budget |
-| :--- | ---: | ---: | ---: |
-| `exert` (release CLI) | **`1,408,760 B`** | `661,904 B` | `<= 2,000,000 B` |
-| `exert.wasm` (`wasm32` `ffi`) | **`398,440 B`** | `132,447 B` | `<= 450,000 B` |
-| `admin.min.html` (`web/admin/` + `lmnop@0.6.1`) | **`244,926 B`** | `81,907 B` | `<= 262,144 B` |
-<!-- /bench-size.md -->
-
-## Core Benchmarks
-
-<!-- bench-exert-core.md -->
-| Workload | Throughput | Elapsed | Detail |
-| :--- | ---: | ---: | :--- |
-| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `50 runs/s` | `995.48 ms` | `fp=5bcdb061` |
-| 2. Two-phase FSA step (2000 transitions) | `20,444 steps/s` | `97.83 ms` | `gates+effects=2` |
-| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `49 queries/s` | `4101.64 ms` | `SmallBitSet` |
-<!-- /bench-exert-core.md -->
+Hard ceilings enforced by `X01`–`X08`: `cli <= 2,000,000 B`, `exert.wasm <= 450,000 B`, `admin.min.html <= 262,144 B`, `lite <= 2` deps, `otel-core = 0` deps, and `>= 90%` core / `>= 85%` total line & function coverage. Live measured sizes, coverage tables, and core benchmarks are synced exclusively in [`QUALITY.md`](./QUALITY.md) to keep this checkpoint diff-quiet.
 
 Enforced gates: **`X01`** deps/unsafe quarantine, **`X02`** sans-I/O purity, **`X03`** artifact budgets, **`X04`** unit/fuzz/CDP/coverage, **`X05`** fmt/clippy/lint/tsc, **`X06`** SHA-pinned Actions, **`X07`** clean root, **`X08`** living-doc parity. Full ledger in [`QUALITY.md`](./QUALITY.md).
 
