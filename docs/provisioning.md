@@ -85,7 +85,7 @@ Keep authorization rules in a separate overlay file loaded alongside your main c
 {"kind":"meta","session_env":"EXERT_SESS"}
 {"kind":"acl","id":"role_admin","allow":["*"]}
 {"kind":"acl","id":"role_reader","allow":["mcp:rpc","mcp:call:exert_query"]}
-{"kind":"actor","id":"admin","roles":["role_admin"],"password_env":"EXERT_ADMIN_PHC"}
+{"kind":"actor","id":"admin","roles":["role_admin"],"kdf_env":"EXERT_ADMIN_PHC"}
 {"kind":"actor","id":"ci_bot","roles":["role_reader"],"token_env":"EXERT_BOT_SHA"}
 ```
 
