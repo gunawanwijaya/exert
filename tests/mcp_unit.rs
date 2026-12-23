@@ -2393,3 +2393,540 @@ fn positive_and_negative_mcp_http_traceparent_header_propagation() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[cfg(all(feature = "cli", unix))]
+#[test]
+fn positive_cross_transport_parity_lite_cli_and_http_mcp() {
+    use exert::canon::{Canon, SourceDoc};
+    use exert::fsa::Session;
+    use exert::model::Envelope;
+    use exert::runner::run_session;
+    use std::collections::BTreeMap;
+    use std::process::Command;
+
+    let dir = std::env::temp_dir().join(format!("exert_parity_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let base_path = dir.join("base.jsonl");
+    let patch_path = dir.join("patch.jsonl");
+    let bad_path = dir.join("bad_kind.jsonl");
+
+    let base_src = format!(
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+        json!({"kind": "meta", "root": "."}),
+        json!({"kind": "fact", "id": "tier", "default": "free"}),
+        json!({"kind": "fact", "id": "absent_fact"}),
+        json!({"kind": "gate", "id": "g_pass", "enabled": false, "on_disabled": "pass", "cmd": ["false"]}),
+        json!({"kind": "gate", "id": "g_reject", "enabled": false, "on_disabled": "reject", "cmd": ["true"]}),
+        json!({"kind": "gate", "id": "g_missing", "cmd": ["echo", "$absent_fact"]}),
+        json!({"kind": "tool", "id": "t_tier", "cmd": ["sh", "-c", r#"printf '{"tier":"%s"}' "$1""#, "_", "$tier"]}),
+        json!({"kind": "edge", "id": "e_waived", "from": "s0", "on": "go_waived", "to": "s_waived", "gates": ["g_pass"], "effects": ["t_tier"]}),
+        json!({"kind": "edge", "id": "e_blocked", "from": "s0", "on": "go_blocked", "to": "s_blocked", "gates": ["g_reject"], "effects": []}),
+        json!({"kind": "edge", "id": "e_missing", "from": "s0", "on": "go_missing", "to": "s_missing", "gates": ["g_missing"], "effects": []}),
+    );
+    let patch_src = format!(
+        "{}\n",
+        json!({"kind": "fact", "id": "tier", "override": true, "default": "pro"}),
+    );
+    let bad_src = format!(
+        "{}\n",
+        json!({"kind": "gate", "id": "tier", "override": true, "cmd": ["true"]}),
+    );
+    fs::write(&base_path, &base_src).unwrap();
+    fs::write(&patch_path, &patch_src).unwrap();
+    fs::write(&bad_path, &bad_src).unwrap();
+
+    // A. Cross-kind override fails identically with E_OVERLAY_KIND in lite, CLI, and SessionHub
+    let lite_bad = Canon::parse_sources(&[
+        SourceDoc {
+            name: "base.jsonl",
+            root: ".",
+            content: &base_src,
+        },
+        SourceDoc {
+            name: "bad_kind.jsonl",
+            root: ".",
+            content: &bad_src,
+        },
+    ])
+    .expect_err("lite rejects cross-kind override");
+    assert_eq!(lite_bad[0].code, "E_OVERLAY_KIND");
+
+    let cli_bad = Command::new(env!("CARGO_BIN_EXE_exert"))
+        .args([
+            "-f",
+            &base_path.display().to_string(),
+            "-f",
+            &bad_path.display().to_string(),
+            "-n",
+        ])
+        .output()
+        .expect("cli bad");
+    assert!(!cli_bad.status.success());
+    let cli_bad_json: serde_json::Value = serde_json::from_slice(&cli_bad.stdout).unwrap();
+    assert_eq!(
+        cli_bad_json["errors"][0]["code"].as_str(),
+        Some("E_OVERLAY_KIND")
+    );
+
+    let hub_bad = SessionHub::open(vec![
+        base_path.display().to_string(),
+        bad_path.display().to_string(),
+    ])
+    .err()
+    .expect("SessionHub rejects cross-kind override");
+    assert_eq!(hub_bad[0].code, "E_OVERLAY_KIND");
+
+    // B. Valid multi-file overlay runs identically across lite, CLI, and HTTP POST /mcp
+    let canon = Canon::parse_sources(&[
+        SourceDoc {
+            name: "base.jsonl",
+            root: ".",
+            content: &base_src,
+        },
+        SourceDoc {
+            name: "patch.jsonl",
+            root: ".",
+            content: &patch_src,
+        },
+    ])
+    .expect("valid overlay");
+    let hub = SessionHub::open(vec![
+        base_path.display().to_string(),
+        patch_path.display().to_string(),
+    ])
+    .expect("open parity hub");
+    let (listener, addr) = bind_http_listener(Some(0)).expect("bind parity http");
+    let hub_srv = Arc::clone(&hub);
+    thread::spawn(move || serve_http_loop(hub_srv, listener));
+
+    let post_mcp_step = |event: &str| -> serde_json::Value {
+        let req_body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "exert_step",
+                "arguments": { "state": "s0", "event": event }
+            }
+        })
+        .to_string();
+        let raw = format!(
+            "POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{req_body}",
+            req_body.len()
+        );
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.write_all(raw.as_bytes()).unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        let (_, body) = resp.split_once("\r\n\r\n").expect("http body");
+        let rpc: serde_json::Value = serde_json::from_str(body).unwrap();
+        serde_json::from_str(rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+
+    let cli_step = |event: &str| -> serde_json::Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_exert"))
+            .args([
+                "-f",
+                &base_path.display().to_string(),
+                "-f",
+                &patch_path.display().to_string(),
+                "-s",
+                "s0",
+                "-e",
+                event,
+            ])
+            .output()
+            .expect("cli step");
+        serde_json::from_slice(&out.stdout).expect("cli step json")
+    };
+
+    // 1. Waived gate + overridden fact default -> identical transition to s_waived with tier == "pro"
+    let lite_waived = serde_json::to_value(run_session(Session::step(
+        canon.clone(),
+        "s0".into(),
+        "go_waived".into(),
+        BTreeMap::new(),
+        false,
+    )))
+    .unwrap();
+    let cli_waived = cli_step("go_waived");
+    let mcp_waived = post_mcp_step("go_waived");
+    for env in [&lite_waived, &cli_waived, &mcp_waived] {
+        assert_eq!(env["data"]["to"].as_str(), Some("s_waived"));
+        assert_eq!(env["data"]["waived"], json!(["g_pass"]));
+        assert_eq!(
+            env["data"]["effects"]["t_tier"]["tier"].as_str(),
+            Some("pro")
+        );
+    }
+
+    // 2. DisabledReject -> E_NODE_DISABLED across all three
+    let lite_blocked = run_session(Session::step(
+        canon.clone(),
+        "s0".into(),
+        "go_blocked".into(),
+        BTreeMap::new(),
+        false,
+    ));
+    let cli_blocked = cli_step("go_blocked");
+    let mcp_blocked = post_mcp_step("go_blocked");
+    match lite_blocked {
+        Envelope::Errors { errors } => assert_eq!(errors[0].code, "E_NODE_DISABLED"),
+        other => panic!("expected E_NODE_DISABLED, got {other:?}"),
+    }
+    assert_eq!(
+        cli_blocked["errors"][0]["code"].as_str(),
+        Some("E_NODE_DISABLED")
+    );
+    assert_eq!(
+        mcp_blocked["errors"][0]["code"].as_str(),
+        Some("E_NODE_DISABLED")
+    );
+
+    // 3. Missing fact -> E_FACT_MISSING across all three
+    let lite_missing = run_session(Session::step(
+        canon,
+        "s0".into(),
+        "go_missing".into(),
+        BTreeMap::new(),
+        false,
+    ));
+    let cli_missing = cli_step("go_missing");
+    let mcp_missing = post_mcp_step("go_missing");
+    match lite_missing {
+        Envelope::Errors { errors } => assert_eq!(errors[0].code, "E_FACT_MISSING"),
+        other => panic!("expected E_FACT_MISSING, got {other:?}"),
+    }
+    assert_eq!(
+        cli_missing["errors"][0]["code"].as_str(),
+        Some("E_FACT_MISSING")
+    );
+    assert_eq!(
+        mcp_missing["errors"][0]["code"].as_str(),
+        Some("E_FACT_MISSING")
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(all(feature = "cli", unix))]
+#[test]
+fn positive_mcp_stdio_pipe_propagates_meta_traceparent() {
+    use exert::otel::OtelHub;
+    use std::process::{Command, Stdio};
+
+    let body = format!(
+        "{}\n",
+        json!({
+            "kind": "gate",
+            "id": "tp_stdio",
+            "cmd": ["sh", "-c", r#"printf '{"tp":"%s"}' "$TRACEPARENT""#],
+        }),
+    );
+    let (dir, file) = temp_canon("stdio_traceparent", &body);
+    let otel_path = dir.join("stdio_otel.ndjson");
+
+    let trace_id = "33333333333333333333333333333333";
+    let parent_span = "4444444444444444";
+    let inbound_tp = format!("00-{trace_id}-{parent_span}-01");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_exert"))
+        .args(["serve", "--stdio", "-f", &file.display().to_string()])
+        .env("EXERT_OTEL_FILE", &otel_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn serve --stdio");
+
+    {
+        let mut stdin = child.stdin.take().expect("stdin");
+        let req1 = json!({"jsonrpc":"2.0","id":1,"method":"initialize"});
+        let req2 = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "exert_check",
+                "arguments": { "targets": ["tp_stdio"] },
+                "_meta": { "traceparent": inbound_tp }
+            }
+        });
+        writeln!(stdin, "{req1}").unwrap();
+        writeln!(stdin, "{req2}").unwrap();
+    }
+
+    let out = child.wait_with_output().expect("stdio output");
+    assert!(
+        out.status.success(),
+        "stdio serve failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("rpc line json"))
+        .collect();
+    assert_eq!(
+        lines.len(),
+        2,
+        "expected 2 json-rpc responses, got: {stdout}"
+    );
+    let env: serde_json::Value =
+        serde_json::from_str(lines[1]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let sub_tp = env["data"]["results"]["tp_stdio"]["tp"]
+        .as_str()
+        .expect("subprocess TRACEPARENT");
+
+    let hydrated = OtelHub::local(64, Some(otel_path));
+    let snap = hydrated.snapshot_json(32);
+    let spans = snap["spans"].as_array().expect("spans");
+    let tool_span = spans
+        .iter()
+        .find(|s| s["name"].as_str() == Some("mcp.tool.exert_check"))
+        .expect("mcp.tool.exert_check span");
+    let node_span = spans
+        .iter()
+        .find(|s| s["name"].as_str() == Some("exec.node.tp_stdio"))
+        .expect("exec.node.tp_stdio span");
+
+    let tool_sid = tool_span["span_id"].as_str().unwrap();
+    let node_sid = node_span["span_id"].as_str().unwrap();
+    assert_eq!(tool_span["trace_id"].as_str(), Some(trace_id));
+    assert_eq!(tool_span["parent_span_id"].as_str(), Some(parent_span));
+    assert_eq!(node_span["trace_id"].as_str(), Some(trace_id));
+    assert_eq!(node_span["parent_span_id"].as_str(), Some(tool_sid));
+    assert_eq!(sub_tp, format!("00-{trace_id}-{node_sid}-01"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(all(feature = "cli", unix))]
+#[test]
+fn positive_and_negative_cli_auth_to_serve_http_provisioning() {
+    use std::net::TcpListener;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    let dir = std::env::temp_dir().join(format!("exert_prov_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let env_path = dir.join(".exert.env");
+    let canon_path = dir.join(".exert.jsonl");
+    let auth_path = dir.join(".exert.auth.jsonl");
+    let bin = env!("CARGO_BIN_EXE_exert");
+
+    // 1. Provision session secret + bot token via compiled `exert auth` CLI
+    let sess_out = Command::new(bin)
+        .args([
+            "auth",
+            "session",
+            "--env",
+            "PROV_SESS",
+            "--env-file",
+            &env_path.display().to_string(),
+        ])
+        .output()
+        .expect("exert auth session");
+    assert!(
+        sess_out.status.success(),
+        "auth session failed: {}",
+        String::from_utf8_lossy(&sess_out.stdout)
+    );
+
+    let tok_out = Command::new(bin)
+        .args([
+            "auth",
+            "token",
+            "ci_bot",
+            "--env",
+            "PROV_BOT_SHA",
+            "--env-file",
+            &env_path.display().to_string(),
+        ])
+        .output()
+        .expect("exert auth token");
+    assert!(
+        tok_out.status.success(),
+        "auth token failed: {}",
+        String::from_utf8_lossy(&tok_out.stdout)
+    );
+    let tok_json: serde_json::Value = serde_json::from_slice(&tok_out.stdout).expect("tok json");
+    let raw_tok = tok_json["data"]["token"]
+        .as_str()
+        .expect("plaintext token")
+        .to_string();
+    assert!(raw_tok.starts_with("exert_tok_"));
+
+    let canon_body = format!(
+        "{}\n{}\n{}\n",
+        json!({"kind": "meta", "root": "."}),
+        json!({"kind": "gate", "id": "g_ok", "cmd": ["true"]}),
+        json!({"kind": "edge", "id": "e_go", "from": "s0", "on": "go", "to": "s1", "gates": ["g_ok"], "effects": []}),
+    );
+    let auth_body = format!(
+        "{}\n{}\n{}\n",
+        json!({"kind": "meta", "session_env": "PROV_SESS"}),
+        json!({"kind": "acl", "id": "role_reader", "allow": ["mcp:rpc", "mcp:call:exert_query"]}),
+        json!({"kind": "actor", "id": "ci_bot", "roles": ["role_reader"], "token_env": "PROV_BOT_SHA"}),
+    );
+    fs::write(&canon_path, canon_body).unwrap();
+    fs::write(&auth_path, auth_body).unwrap();
+
+    // 2. Negative: world-readable .exert.env (0644) must fail closed on startup
+    fs::set_permissions(&env_path, fs::Permissions::from_mode(0o644)).unwrap();
+    let bad_perm = Command::new(bin)
+        .args([
+            "serve",
+            "--http",
+            "-p",
+            "0",
+            "-f",
+            &canon_path.display().to_string(),
+            "-f",
+            &auth_path.display().to_string(),
+            "--env-file",
+            &env_path.display().to_string(),
+        ])
+        .output()
+        .expect("serve bad perms");
+    assert!(
+        !bad_perm.status.success(),
+        "expected fail-closed startup on 0644 .exert.env"
+    );
+    let bad_out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&bad_perm.stdout),
+        String::from_utf8_lossy(&bad_perm.stderr)
+    );
+    assert!(
+        bad_out.contains("0644") || bad_out.contains("chmod 0600"),
+        "expected insecure mode diagnostic, got: {bad_out}"
+    );
+
+    // 3. Restore 0600 permissions and boot real `exert serve --http` on an ephemeral port
+    fs::set_permissions(&env_path, fs::Permissions::from_mode(0o600)).unwrap();
+    let port = {
+        let l = TcpListener::bind("127.0.0.1:0").expect("pick free port");
+        l.local_addr().unwrap().port()
+    };
+
+    let srv = Command::new(bin)
+        .args([
+            "serve",
+            "--http",
+            "-p",
+            &port.to_string(),
+            "-f",
+            &canon_path.display().to_string(),
+            "-f",
+            &auth_path.display().to_string(),
+            "--env-file",
+            &env_path.display().to_string(),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn exert serve");
+
+    struct KillOnDrop(std::process::Child);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let _guard = KillOnDrop(srv);
+
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut ready = false;
+    for _ in 0..40 {
+        if TcpStream::connect(addr).is_ok() {
+            ready = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(ready, "exert serve did not bind on {addr}");
+
+    let post_mcp = |auth_hdr: Option<&str>, payload: &serde_json::Value| -> (String, String) {
+        let body = serde_json::to_string(payload).unwrap();
+        let mut raw = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        if let Some(h) = auth_hdr {
+            raw.push_str(&format!("Authorization: Bearer {h}\r\n"));
+        }
+        raw.push_str("\r\n");
+        raw.push_str(&body);
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.write_all(raw.as_bytes()).unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        let (head, b) = resp.split_once("\r\n\r\n").expect("http split");
+        (head.to_string(), b.to_string())
+    };
+
+    // 4a. Unauthenticated POST /mcp -> 401 E_UNAUTHENTICATED
+    let (h_unauth, b_unauth) =
+        post_mcp(None, &json!({"jsonrpc":"2.0","id":1,"method":"initialize"}));
+    assert!(h_unauth.starts_with("HTTP/1.1 401"), "got: {h_unauth}");
+    assert!(b_unauth.contains("E_UNAUTHENTICATED"), "got: {b_unauth}");
+
+    // 4b. Wrong Bearer token -> 401
+    let (h_bad, _) = post_mcp(
+        Some("exert_tok_wrong"),
+        &json!({"jsonrpc":"2.0","id":2,"method":"initialize"}),
+    );
+    assert!(h_bad.starts_with("HTTP/1.1 401"), "got: {h_bad}");
+
+    // 4c. Valid Bearer token -> allowed `exert_query` succeeds (200)
+    let (h_ok, b_ok) = post_mcp(
+        Some(&raw_tok),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "exert_query", "arguments": { "query": "g_ok" } }
+        }),
+    );
+    assert!(h_ok.starts_with("HTTP/1.1 200 OK"), "got: {h_ok}");
+    let rpc_ok: serde_json::Value = serde_json::from_str(&b_ok).unwrap();
+    assert_ne!(rpc_ok["result"]["isError"].as_bool(), Some(true));
+    let env_ok: serde_json::Value =
+        serde_json::from_str(rpc_ok["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(
+        env_ok["data"]["matches"]
+            .as_array()
+            .is_some_and(|m| !m.is_empty())
+    );
+
+    // 4d. Valid Bearer token -> disallowed `exert_step` rejected with E_FORBIDDEN
+    let (h_forb, b_forb) = post_mcp(
+        Some(&raw_tok),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "exert_step", "arguments": { "state": "s0", "event": "go" } }
+        }),
+    );
+    assert!(h_forb.starts_with("HTTP/1.1 200 OK"), "got: {h_forb}");
+    let rpc_forb: serde_json::Value = serde_json::from_str(&b_forb).unwrap();
+    assert_eq!(rpc_forb["result"]["isError"].as_bool(), Some(true));
+    assert!(
+        rpc_forb["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("E_FORBIDDEN")
+    );
+
+    drop(_guard);
+    let _ = fs::remove_dir_all(&dir);
+}

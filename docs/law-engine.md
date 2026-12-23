@@ -1,6 +1,6 @@
 # `exert` Law Engine Contract & Scope Boundaries
 
-**Status:** Authoritative Scope Contract (`v0.7.0` Baseline -> `v0.8.0` Final Freeze)
+**Status:** Authoritative Scope Contract (`v0.8.0` Final Freeze)
 **Scope:** Domain-agnostic, single-crate `#![no_std]`-capable Sans-I/O DAG rule engine, two-phase FSA orchestrator, compiled RBAC evaluator, zero-dep OTLP tee, and bounded MCP gateway.
 
 ---
@@ -44,7 +44,7 @@ Every change proposed for `exert` MUST pass all four clauses or be delegated to 
 
 ## 4. `v0.8.0` Final Surgical Scope (Then Freeze)
 
-`v0.7.0` already fulfills the core Law Engine contract. `v0.8.0` closes only three bounded items, after which `exert` enters maintenance freeze:
+`v0.8.0` closes the final three bounded items below, after which `exert` enters maintenance freeze:
 
 1. **Cross-kind override guard (`E_OVERLAY_KIND`):** Reject `"override": true` in `src/canon.rs` when the new record's `kind` differs from the existing record's `kind` for the same `id`, preventing split-brain IDs across maps.
 2. **W3C `traceparent` propagation:** Parse inbound W3C `traceparent` (`POST /mcp` HTTP header and `--stdio` `params._meta.traceparent`), attach `trace_id` / `parent_span_id` to `OtelHub` child spans, and pass `TRACEPARENT` into `exert_check` subprocesses (`src/runner.rs`).

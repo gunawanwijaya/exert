@@ -20,9 +20,9 @@ Expected output:
 {
   "data": {
     "dry_run": false,
-    "edge": "edge.pay",
+    "edge": "edge_pay",
     "effects": {
-      "tool.receipt": {
+      "tool_receipt": {
         "order": { "amount_cents": 2500, "currency": "USD" },
         "paid": true
       }

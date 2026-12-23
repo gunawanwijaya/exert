@@ -23,7 +23,7 @@ Expected output:
 {
   "data": {
     "dry_run": false,
-    "edge": "edge.go",
+    "edge": "edge_go",
     "effects": {},
     "from": "idle",
     "on": "start",

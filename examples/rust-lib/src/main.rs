@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 
 const RULES_JSONL: &str = r#"{"$schema":"../../schemas/exert.v1.json","kind":"meta","root":"."}
 {"kind":"fact","id":"order","default":{"amount_cents":2500,"currency":"USD"},"desc":"Order payload"}
-{"kind":"gate","id":"gate.limit","op":"check_limit","args":["$order"],"desc":"Host-evaluated amount gate"}
-{"kind":"tool","id":"tool.receipt","op":"emit_receipt","args":["$order"],"desc":"Phase-2 receipt effect"}
-{"kind":"edge","id":"edge.pay","from":"pending","on":"pay","to":"paid","gates":["gate.limit"],"effects":["tool.receipt"]}
+{"kind":"gate","id":"gate_limit","op":"check_limit","args":["$order"],"desc":"Host-evaluated amount gate"}
+{"kind":"tool","id":"tool_receipt","op":"emit_receipt","args":["$order"],"desc":"Phase-2 receipt effect"}
+{"kind":"edge","id":"edge_pay","from":"pending","on":"pay","to":"paid","gates":["gate_limit"],"effects":["tool_receipt"]}
 "#;
 
 fn eval_host_call(req: &CallReq) -> Envelope {
@@ -70,7 +70,7 @@ fn main() {
             StepOut::Done { result } => {
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(&result).expect("serialize envelope")
+                    serde_json::to_string(&result).expect("serialize envelope")
                 );
                 break;
             }

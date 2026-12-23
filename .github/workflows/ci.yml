@@ -59,7 +59,9 @@ jobs:
           cargo check --no-default-features --features "otel-core" --target thumbv6m-none-eabi
           cargo check --no-default-features --features "otel-core" --target wasm32-unknown-unknown
           cargo check --no-default-features --features "lite,rbac,query,conv,otel-core" --target wasm32-unknown-unknown
-          cargo check --no-default-features --features "cli" --target x86_64-unknown-linux-musl
+          cargo build --release --locked --no-default-features --features "cli" --target x86_64-unknown-linux-musl
+          ldd target/x86_64-unknown-linux-musl/release/exert 2>&1 | grep -Eq "not a dynamic executable|statically linked"
+          ./target/x86_64-unknown-linux-musl/release/exert -n
 
       - name: Verify official opentelemetry-proto wire parity
         run: cargo test --manifest-path tests/otel-parity/Cargo.toml
@@ -70,11 +72,12 @@ jobs:
           make check
           EXERT_BIN=target/release/exert npm --prefix web run cdp
 
-      - name: Run examples smoke suite (CLI, Rust lib, WASM)
+      - name: Run examples smoke suite (CLI, Rust lib, WASM, MCP HTTP)
         run: |
           ./examples/cli-fsa/run.sh ./target/release-fast/exert
           cargo run --quiet --manifest-path examples/rust-lib/Cargo.toml
           node examples/wasm-node/run.mjs
+          ./examples/mcp-serve/run.sh ./target/release-fast/exert --smoke
 
       - name: Verify crates.io library package
         run: cargo publish --dry-run --locked

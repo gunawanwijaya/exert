@@ -12,7 +12,7 @@ Self-contained single-file browser workbench (`admin.min.html`) built on `lmnop@
 | `web/admin/src/main.js` | Topbar, Argon2id login form, 6-view `lmnop/layar` stage with synced vertical `records` sash, `localStorage` persistence, and `/admin/sse` live stream (`lmnop/op/stream`) |
 | `web/admin/src/styles.css` | Theme tokens (`light`/`system`/`dark`, default AA-calibrated Okabe-Ito CVD-safe palette), atomic theme switching, mobile stacked scroll, importing `lmnop/layar/layar.css` & `lmnop/davis/davis.css` |
 | `web/admin/src/client.js` | Loopback fetch client with `X-Exert-Csrf` injection, `AbortSignal` forwarding, and contextual `ExertClientError` (with `hint`) |
-| `web/admin/src/highlight.js` | JSON syntax highlighter, v0.7.0 schema/tag/XOR squiggle diagnostics, and LCS line + inline diff |
+| `web/admin/src/highlight.js` | JSON syntax highlighter, v0.8.0 schema/tag/XOR squiggle diagnostics, and LCS line + inline diff |
 | `web/admin/src/graph.js` | Exert-to-`lmnop/davis/da/topology` adapter (`$id`, `needs`, FSA `from/to/fault_to/gates/effects`, RBAC roles, tag spotlight dimming, live `is-running` node state) |
 | `web/admin/src/icons.js` | Cloned 14x14 inline SVG glyph cache & universal joined-capsule brand mark built via `lmnop/lmn` |
 | `web/admin/src/panes/kpi.js` | 6-card 2-row golden-ratio KPI strip (`GATES` with wall vs. `stage_total_ms`, `WAIVED`, `FSA` with `tag_limits` caps, `LATENCY` spark via `da/ring` + `vis/spark`, `SLOWEST`, `MCP RPC`) |

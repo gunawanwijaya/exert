@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Exert Admin Workbench API",
-    "version": "0.7.0",
+    "version": "0.8.0",
     "description": "Single-truth OpenAPI 3.1.0 specification for Exert loopback Admin Workbench endpoints."
   },
   "servers": [

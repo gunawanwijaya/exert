@@ -1,5 +1,7 @@
 # Quality, Benchmarks & Audit Report
 
+> Auto-synced verification & contract ledger for auditors and maintainers. For onboarding and operational guides, start with [`README.md`](./README.md), [`docs/integration.md`](./docs/integration.md), [`docs/provisioning.md`](./docs/provisioning.md), and [`docs/development.md`](./docs/development.md).
+
 Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verified by `make check`.
 
 ## 1. Architectural Invariants (`.exert.jsonl`)
@@ -31,9 +33,9 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `src/conv/xml.rs` | 98.21% | 98.36% | 100.00% | 1 |
 | `src/dag.rs` | 88.75% | 88.12% | 76.19% | 45 |
 | `src/fsa.rs` | 87.95% | 86.98% | 97.62% | 98 |
-| `src/main.rs` | 76.59% | 72.62% | 70.00% | 129 |
+| `src/main.rs` | 80.22% | 75.26% | 72.50% | 109 |
 | `src/model.rs` | 100.00% | 100.00% | 100.00% | 0 |
-| `src/otel/mod.rs` | 93.69% | 90.18% | 91.67% | 26 |
+| `src/otel/mod.rs` | 94.17% | 90.68% | 95.83% | 24 |
 | `src/otel/otlp.rs` | 85.75% | 81.84% | 84.00% | 51 |
 | `src/otel/ring.rs` | 96.30% | 96.18% | 100.00% | 5 |
 | `src/query.rs` | 94.32% | 87.59% | 100.00% | 10 |
@@ -45,12 +47,12 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `src/serve/http.rs` | 79.07% | 75.96% | 81.82% | 112 |
 | `src/serve/mcp_rpc.rs` | 97.08% | 94.96% | 88.46% | 10 |
 | `src/serve/mcp_tools.rs` | 87.53% | 84.90% | 86.96% | 59 |
-| `src/serve/mcp_upstream.rs` | 80.87% | 83.91% | 70.59% | 44 |
+| `src/serve/mcp_upstream.rs` | 77.39% | 80.87% | 64.71% | 52 |
 | `src/serve/mod.rs` | 75.16% | 71.51% | 33.33% | 38 |
-| `src/serve/session.rs` | 90.04% | 87.52% | 89.47% | 54 |
+| `src/serve/session.rs` | 90.04% | 87.87% | 89.47% | 54 |
 | `src/serve/stdio.rs` | 66.67% | 64.71% | 50.00% | 8 |
 | `src/unsafe_ffi.rs` | 88.48% | 89.55% | 100.00% | 19 |
-| **all rust files** | **88.12%** | **85.73%** | **86.60%** | **1052** |
+| **all rust files** | **88.28%** | **85.90%** | **86.89%** | **1038** |
 <!-- /unit-cover-rust.md -->
 
 ## 2. Artifact Size Budgets (`bench-size.md`)
@@ -58,7 +60,7 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- bench-size.md -->
 | Artifact | Raw Size | Gzip (L9) | Budget |
 | :--- | ---: | ---: | ---: |
-| `exert` (release CLI) | **`1,415,768 B`** | `664,896 B` | `<= 2,000,000 B` |
+| `exert` (release CLI) | **`1,415,768 B`** | `664,624 B` | `<= 2,000,000 B` |
 | `exert.wasm` (`wasm32` `ffi`) | **`402,432 B`** | `133,289 B` | `<= 450,000 B` |
 | `admin.min.html` (`web/admin/` + `lmnop@0.6.1`) | **`244,926 B`** | `81,907 B` | `<= 262,144 B` |
 <!-- /bench-size.md -->
@@ -68,9 +70,9 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- bench-exert-core.md -->
 | Workload | Throughput | Elapsed | Detail |
 | :--- | ---: | ---: | :--- |
-| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `160 runs/s` | `311.64 ms` | `fp=5bcdb061` |
-| 2. Two-phase FSA step (2000 transitions) | `49,317 steps/s` | `40.55 ms` | `gates+effects=2` |
-| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `66 queries/s` | `3050.14 ms` | `SmallBitSet` |
+| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `159 runs/s` | `313.59 ms` | `fp=5bcdb061` |
+| 2. Two-phase FSA step (2000 transitions) | `46,108 steps/s` | `43.38 ms` | `gates+effects=2` |
+| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `71 queries/s` | `2832.79 ms` | `SmallBitSet` |
 <!-- /bench-exert-core.md -->
 
 ## 4. Core Unit, Fuzz & Concurrency Matrix (`unit-exert-core.md`)
@@ -125,6 +127,7 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `cli_unit` | Negative / Guard | `negative_cli_serve_arg_and_missing_file_guards` |
 | `cli_unit` | Positive | `strict_cli_jobs_and_tag_limit_guards` |
 | `cli_unit` | Positive | `cli_progress_modes_and_ndjson_heartbeat` |
+| `cli_unit` | Positive | `positive_cli_env_traceparent_persists_correlated_otel_span` |
 | `mcp_unit` | Positive | `positive_mcp_initialize_tools_resources_completions_and_prompts` |
 | `mcp_unit` | Positive | `positive_mcp_http_roundtrip_and_api_save_csrf_guard` |
 | `mcp_unit` | Positive | `positive_and_negative_mcp_rpc_and_http_edge_branches` |
@@ -145,6 +148,9 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `mcp_unit` | Positive | `positive_and_negative_mcp_standalone_sse_stream_priming_push_and_close` |
 | `mcp_unit` | Positive | `positive_mcp_traceparent_propagation_via_meta` |
 | `mcp_unit` | Positive | `positive_and_negative_mcp_http_traceparent_header_propagation` |
+| `mcp_unit` | Positive | `positive_cross_transport_parity_lite_cli_and_http_mcp` |
+| `mcp_unit` | Positive | `positive_mcp_stdio_pipe_propagates_meta_traceparent` |
+| `mcp_unit` | Positive | `positive_and_negative_cli_auth_to_serve_http_provisioning` |
 | `conv_unit` | Positive | `positive_bpmn_roundtrip_and_cross_format_to_asl` |
 | `conv_unit` | Positive | `positive_dmn_roundtrip_preserves_hit_order_priority` |
 | `conv_unit` | Positive | `positive_cmmn_roundtrip_preserves_sentries_and_plan_items` |

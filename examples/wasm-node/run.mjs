@@ -16,6 +16,7 @@ const OP_LOAD = 1;
 const OP_VALIDATE = 2;
 const OP_STEP = 5;
 const OP_RESUME = 6;
+const OP_CLEAR = 7;
 
 const bytes = fs.readFileSync(wasmPath);
 const { instance } = await WebAssembly.instantiate(bytes, {});
@@ -41,48 +42,128 @@ function callRaw(opcode, textInput) {
   return JSON.parse(decoder.decode(outBytes));
 }
 
-const jsonl = [
-  JSON.stringify({ $schema: "../../schemas/exert.v1.json", kind: "meta", root: "." }),
-  JSON.stringify({ kind: "fact", id: "ctx", default: { role: "reviewer" } }),
-  JSON.stringify({ kind: "gate", id: "gate.role", op: "is_reviewer", args: ["$ctx"] }),
-  JSON.stringify({ kind: "edge", id: "edge.go", from: "idle", on: "start", to: "active", gates: ["gate.role"], effects: [] }),
-].join("\n");
+function driveStep(req, handleOp) {
+  let out = callRaw(OP_STEP, JSON.stringify(req));
+  while (true) {
+    const callReq = out.call ?? out.Call?.call ?? out.data?.call;
+    if (!callReq) break;
+    const envelope = handleOp(callReq);
+    out = callRaw(OP_RESUME, JSON.stringify({ id: callReq.id, envelope }));
+  }
+  return out.result ?? out.Done?.result ?? out;
+}
 
 assert.equal(callRaw(OP_ABI_VERSION, "").data.abi, 2);
 
+// 1. Canonical happy-path FSA transition
+const jsonl = [
+  JSON.stringify({ $schema: "../../schemas/exert.v1.json", kind: "meta", root: "." }),
+  JSON.stringify({ kind: "fact", id: "ctx", default: { role: "reviewer" } }),
+  JSON.stringify({ kind: "gate", id: "gate_role", op: "is_reviewer", args: ["$ctx"] }),
+  JSON.stringify({
+    kind: "edge",
+    id: "edge_go",
+    from: "idle",
+    on: "start",
+    to: "active",
+    gates: ["gate_role"],
+    effects: [],
+  }),
+].join("\n");
+
 const loaded = callRaw(OP_LOAD, jsonl);
 assert.ok(loaded.data?.fingerprint, `OP_LOAD failed: ${JSON.stringify(loaded)}`);
+assert.ok(callRaw(OP_VALIDATE, "").data, "OP_VALIDATE failed");
 
-const valid = callRaw(OP_VALIDATE, "");
-assert.ok(valid.data, `OP_VALIDATE failed: ${JSON.stringify(valid)}`);
-
-let out = callRaw(
-  OP_STEP,
-  JSON.stringify({
+const result = driveStep(
+  {
     state: "idle",
     event: "start",
     facts: { ctx: { role: "reviewer" } },
     dry_run: false,
-  }),
+  },
+  (callReq) => {
+    const args = callReq.handler?.args ?? callReq.handler?.Op?.args ?? [];
+    return args[0]?.role === "reviewer"
+      ? { data: { allowed: true } }
+      : { errors: [{ code: "E_DENIED", msg: ["reviewer role required"] }] };
+  },
 );
+assert.equal(result.data?.to, "active", `Unexpected transition result: ${JSON.stringify(result)}`);
 
-while (true) {
-  const callReq = out.call ?? out.Call?.call ?? out.data?.call;
-  if (!callReq) break;
+// 2. Cross-transport parity: same-kind override, DisabledPass, DisabledReject, E_FACT_MISSING
+const parityJsonl = [
+  JSON.stringify({ kind: "meta", root: "." }),
+  JSON.stringify({ kind: "fact", id: "tier", default: "free" }),
+  JSON.stringify({ kind: "fact", id: "tier", override: true, default: "pro" }),
+  JSON.stringify({ kind: "fact", id: "missing_fact" }),
+  JSON.stringify({ kind: "gate", id: "g_pass", enabled: false, on_disabled: "pass", op: "noop" }),
+  JSON.stringify({ kind: "gate", id: "g_reject", enabled: false, on_disabled: "reject", op: "noop" }),
+  JSON.stringify({ kind: "gate", id: "g_req", op: "echo_arg", args: ["$missing_fact"] }),
+  JSON.stringify({ kind: "gate", id: "g_tier", op: "check_tier", args: ["$tier"] }),
+  JSON.stringify({
+    kind: "edge",
+    id: "e_waived",
+    from: "s0",
+    on: "go_waived",
+    to: "s_waived",
+    gates: ["g_pass", "g_tier"],
+    effects: [],
+  }),
+  JSON.stringify({
+    kind: "edge",
+    id: "e_blocked",
+    from: "s0",
+    on: "go_blocked",
+    to: "s_blocked",
+    gates: ["g_reject"],
+    effects: [],
+  }),
+  JSON.stringify({
+    kind: "edge",
+    id: "e_missing",
+    from: "s0",
+    on: "go_missing",
+    to: "s_missing",
+    gates: ["g_req"],
+    effects: [],
+  }),
+].join("\n");
 
-  const args = callReq.handler?.args ?? callReq.handler?.Op?.args ?? [];
-  const approved = args[0]?.role === "reviewer";
-  out = callRaw(
-    OP_RESUME,
-    JSON.stringify({
-      id: callReq.id,
-      envelope: approved
-        ? { data: { allowed: true } }
-        : { errors: [{ code: "E_DENIED", msg: ["reviewer role required"] }] },
-    }),
-  );
-}
+assert.ok(callRaw(OP_LOAD, parityJsonl).data?.fingerprint);
+const validParity = callRaw(OP_VALIDATE, "");
+assert.ok(validParity.data, `OP_VALIDATE parity failed: ${JSON.stringify(validParity)}`);
 
-const result = out.result ?? out.Done?.result ?? out;
-assert.equal(result.data?.to, "active", `Unexpected transition result: ${JSON.stringify(out)}`);
-console.log(JSON.stringify(result, null, 2));
+const waived = driveStep(
+  { state: "s0", event: "go_waived", facts: {}, dry_run: false },
+  (callReq) => {
+    const args = callReq.handler?.args ?? [];
+    assert.equal(args[0], "pro", "same-kind override must replace default fact");
+    return { data: { tier: args[0] } };
+  },
+);
+assert.equal(waived.data?.to, "s_waived");
+assert.deepEqual(waived.data?.waived, ["g_pass"]);
+
+const blocked = driveStep(
+  { state: "s0", event: "go_blocked", facts: {}, dry_run: false },
+  () => ({ data: {} }),
+);
+assert.equal(blocked.errors?.[0]?.code, "E_NODE_DISABLED");
+
+const missing = driveStep(
+  { state: "s0", event: "go_missing", facts: {}, dry_run: false },
+  () => ({ data: {} }),
+);
+assert.equal(missing.errors?.[0]?.code, "E_FACT_MISSING");
+
+// 3. Cross-kind override must fail closed with E_OVERLAY_KIND in wasm32
+const badKind = [
+  JSON.stringify({ kind: "fact", id: "clash", default: 1 }),
+  JSON.stringify({ kind: "gate", id: "clash", override: true, op: "noop" }),
+].join("\n");
+const badLoaded = callRaw(OP_LOAD, badKind);
+assert.equal(badLoaded.errors?.[0]?.code, "E_OVERLAY_KIND");
+
+assert.ok(callRaw(OP_CLEAR, "").data);
+console.log(JSON.stringify(result));

@@ -1,4 +1,4 @@
-//! Exert v0.7.0 CLI entrypoint (`exert`, `exert conv`, `exert serve`, `exert auth`).
+//! Exert v0.8.0 CLI entrypoint (`exert`, `exert conv`, `exert serve`, `exert auth`).
 
 use exert::bitset::FilterExpr;
 use exert::canon::{Canon, SourceDoc};

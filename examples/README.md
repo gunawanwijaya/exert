@@ -1,6 +1,6 @@
-# exert v0.7.0 Examples
+# exert v0.8.0 Examples
 
-Runnable examples covering the four user-facing runtime surfaces of `exert v0.7.0`. Each directory is self-contained with its own guide, commands, tradeoffs, and limitations.
+Runnable examples covering the four user-facing runtime surfaces of `exert v0.8.0`. Each directory is self-contained with its own guide, commands, tradeoffs, and limitations.
 
 ## Choosing a Runtime Surface
 

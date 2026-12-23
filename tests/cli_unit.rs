@@ -479,3 +479,62 @@ fn cli_progress_modes_and_ndjson_heartbeat() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(all(feature = "otel", unix))]
+#[test]
+fn positive_cli_env_traceparent_persists_correlated_otel_span() {
+    use exert::otel::{OtelHub, parse_traceparent};
+
+    let dir = temp_dir("cli_traceparent");
+    let canon_path = dir.join(".exert.jsonl");
+    let otel_path = dir.join("otel.ndjson");
+    let canon_body = format!(
+        "{}\n",
+        serde_json::json!({
+            "kind": "gate",
+            "id": "tp_cli",
+            "cmd": ["sh", "-c", r#"printf '{"tp":"%s"}' "$TRACEPARENT""#],
+        })
+    );
+    fs::write(&canon_path, canon_body).expect("write canon");
+
+    let trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
+    let parent_span = "00f067aa0ba902b7";
+    let inbound_tp = format!("00-{trace_id}-{parent_span}-01");
+
+    let out = bin()
+        .args(["-f", &canon_path.display().to_string()])
+        .env("TRACEPARENT", &inbound_tp)
+        .env("EXERT_OTEL_FILE", &otel_path)
+        .output()
+        .expect("run exert cli");
+    assert!(
+        out.status.success(),
+        "cli failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).expect("stdout json");
+    let sub_tp = v["data"]["results"]["tp_cli"]["tp"]
+        .as_str()
+        .expect("subprocess TRACEPARENT");
+    let child_ctx = parse_traceparent(sub_tp).expect("valid child TRACEPARENT");
+    assert_eq!(child_ctx.trace_id, trace_id);
+    assert_ne!(child_ctx.span_id, parent_span);
+
+    let hydrated = OtelHub::local(64, Some(otel_path.clone()));
+    let snap = hydrated.snapshot_json(32);
+    let spans = snap["spans"].as_array().expect("persisted spans");
+    let node_span = spans
+        .iter()
+        .find(|s| s["name"].as_str() == Some("exec.node.tp_cli"))
+        .expect("persisted exec.node.tp_cli span");
+    assert_eq!(node_span["trace_id"].as_str(), Some(trace_id));
+    assert_eq!(node_span["parent_span_id"].as_str(), Some(parent_span));
+    assert_eq!(
+        node_span["span_id"].as_str(),
+        Some(child_ctx.span_id.as_str())
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

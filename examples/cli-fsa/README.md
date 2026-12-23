@@ -18,8 +18,8 @@ Demonstrates driving a two-phase Finite State Automaton (`draft` -> `review`) an
 
 1. **Static validation (`exert -n`):** Verifies schema syntax, unique IDs, DAG acyclicity, and FSA edge targets with zero command execution.
 2. **Read-only FSA probe (`-s draft`):** Evaluates Phase-1 gates and returns `{ "passable": [...], "blocked": {...}, "stage_ms": {...} }` without running Phase-2 effects.
-3. **Dry-run step (`-s draft -e submit --dry-run`):** Validates the chosen transition (`edge.start_review` -> `review`) while skipping `tool.notify`.
-4. **Live two-phase step (`-s draft -e submit`):** Executes Phase-1 gates and commits Phase-2 `effects` (`tool.notify`), returning `{ "data": { "to": "review", "effects": { "tool.notify": { "notified": true } }, ... } }`.
+3. **Dry-run step (`-s draft -e submit --dry-run`):** Validates the chosen transition (`edge_start_review` -> `review`) while skipping `tool_notify`.
+4. **Live two-phase step (`-s draft -e submit`):** Executes Phase-1 gates and commits Phase-2 `effects` (`tool_notify`), returning `{ "data": { "to": "review", "effects": { "tool_notify": { "notified": true } }, ... } }`.
 
 ## Pros & Cons
 

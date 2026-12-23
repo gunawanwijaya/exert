@@ -1,4 +1,4 @@
-# <img src="./../assets/exert.svg" alt="exert" width="28" height="28" align="absmiddle" /> Exert v0.7.0 Architecture & Operations Manual
+# <img src="./../assets/exert.svg" alt="exert" width="28" height="28" align="absmiddle" /> Exert v0.8.0 Architecture & Operations Manual
 
 Exert is a deterministic DAG rule engine, two-phase Finite State Automaton (FSA) orchestrator, zero-dependency OpenTelemetry OTLP/HTTP JSON tee, and bounded MCP 2025-11-25 gateway packaged in a single `#![no_std]`-capable Rust crate.
 
@@ -30,7 +30,7 @@ All dependencies in `Cargo.toml` are `optional = true` so callers can pull only 
 
 Cross-target portability verified on `thumbv6m-none-eabi` (`otel-core`) and `wasm32-unknown-unknown` (`otel-core`, `lite,rbac,query,conv`, `ffi`).
 
-## 2. `.exert.jsonl` v0.7 Schema & Execution Semantics
+## 2. `.exert.jsonl` v0.8 Schema & Execution Semantics
 
 Every line in `.exert.jsonl` (or every `*.jsonl` file in a folder passed via `-f dir/`) is a single self-contained JSON object validated against `schemas/exert.v1.json`. Blank internal lines are forbidden; only one trailing EOF newline is permitted.
 
