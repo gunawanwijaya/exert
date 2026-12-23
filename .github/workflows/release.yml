@@ -27,14 +27,22 @@ jobs:
             target: x86_64-unknown-linux-gnu
             bin: exert
             ext: ""
+            cargo_args: ""
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            bin: exert
+            ext: ""
+            cargo_args: "--no-default-features --features cli"
           - os: macos-latest
             target: aarch64-apple-darwin
             bin: exert
             ext: ""
+            cargo_args: ""
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             bin: exert.exe
             ext: ".exe"
+            cargo_args: ""
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -58,7 +66,12 @@ jobs:
           fi
 
       - name: Build release binary
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        shell: bash
+        run: |
+          if [ "${{ matrix.target }}" = "x86_64-unknown-linux-musl" ]; then
+            rustup target add x86_64-unknown-linux-musl
+          fi
+          cargo build --release --locked ${{ matrix.cargo_args }} --target ${{ matrix.target }}
 
       - name: Stage binary, wasm32 & admin.min.html artifacts
         shell: bash

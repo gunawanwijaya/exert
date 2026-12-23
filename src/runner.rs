@@ -4,7 +4,8 @@ use crate::fsa::Session;
 use crate::model::{BatchOut, CallReq, Envelope, ExertError, Handler};
 #[cfg(feature = "otel")]
 use crate::otel::{
-    KeyValue, MetricKind, MetricValue, OtelHub, SeverityNumber, SpanKind, StatusCode, now_ns,
+    KeyValue, MetricKind, MetricValue, OtelHub, SeverityNumber, SpanKind, StatusCode, TraceContext,
+    format_traceparent, new_span_id, new_trace_id, now_ns,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -269,9 +270,15 @@ struct CallOutcome {
     start_ns: u64,
     #[cfg(feature = "otel")]
     end_ns: u64,
+    #[cfg(feature = "otel")]
+    span_id: String,
 }
 
-fn exec_timed(call: &CallReq, cancel: Option<&AtomicBool>) -> CallOutcome {
+fn exec_timed(
+    call: &CallReq,
+    cancel: Option<&AtomicBool>,
+    #[cfg(feature = "otel")] span_id: String,
+) -> CallOutcome {
     #[cfg(feature = "otel")]
     let start_ns = now_ns();
     let t0 = Instant::now();
@@ -287,6 +294,8 @@ fn exec_timed(call: &CallReq, cancel: Option<&AtomicBool>) -> CallOutcome {
         start_ns,
         #[cfg(feature = "otel")]
         end_ns,
+        #[cfg(feature = "otel")]
+        span_id,
     }
 }
 
@@ -495,7 +504,11 @@ fn active_snapshot(in_flight: &BTreeMap<String, Instant>) -> Vec<ActiveNode> {
 }
 
 #[cfg(feature = "otel")]
-fn emit_node_telemetry(otel: &OtelHub, outcome: &CallOutcome) {
+fn emit_node_telemetry(
+    otel: &OtelHub,
+    outcome: &CallOutcome,
+    ids: (String, String, Option<String>),
+) {
     let ok = outcome.env.is_ok();
     let status_msg = match &outcome.env {
         Envelope::Data { .. } => String::new(),
@@ -509,7 +522,8 @@ fn emit_node_telemetry(otel: &OtelHub, outcome: &CallOutcome) {
         KeyValue::bool("exert.ok", ok),
         KeyValue::int("exert.elapsed_ms", outcome.elapsed_ms as i64),
     ];
-    otel.emit_span(
+    otel.emit_span_traced(
+        ids,
         format!("exec.node.{}", outcome.id),
         SpanKind::Internal,
         (outcome.start_ns, outcome.end_ns),
@@ -576,7 +590,20 @@ pub fn run_session_traced_observed(
     otel: &OtelHub,
     observer: Option<&mut dyn FnMut(RunEvent)>,
 ) -> Envelope {
-    run_session_inner(sess, jobs, overrides, cancel, Some(otel), observer)
+    run_session_traced_with_parent(sess, jobs, overrides, cancel, (otel, None), observer)
+}
+
+/// Drives a Sans-I/O [`Session`] with continuous `Check` dispatch, `tag_limits`, live OTel emission correlated to an optional W3C parent trace, and a [`RunEvent`] observer.
+#[cfg(feature = "otel")]
+pub fn run_session_traced_with_parent(
+    sess: Session,
+    jobs: usize,
+    overrides: &BTreeMap<String, usize>,
+    cancel: Option<&AtomicBool>,
+    trace: (&OtelHub, Option<&TraceContext>),
+    observer: Option<&mut dyn FnMut(RunEvent)>,
+) -> Envelope {
+    run_session_inner(sess, jobs, overrides, cancel, Some(trace), observer)
 }
 
 fn run_session_inner(
@@ -584,9 +611,24 @@ fn run_session_inner(
     jobs: usize,
     overrides: &BTreeMap<String, usize>,
     cancel: Option<&AtomicBool>,
-    #[cfg(feature = "otel")] otel: Option<&OtelHub>,
+    #[cfg(feature = "otel")] otel_ctx: Option<(&OtelHub, Option<&TraceContext>)>,
     mut observer: Option<&mut dyn FnMut(RunEvent)>,
 ) -> Envelope {
+    #[cfg(feature = "otel")]
+    let (otel, run_trace) = match otel_ctx {
+        Some((hub, parent)) => {
+            let (trace_id, parent_span_id, trace_flags) = match parent {
+                Some(ctx) => (
+                    ctx.trace_id.clone(),
+                    Some(ctx.span_id.clone()),
+                    ctx.trace_flags,
+                ),
+                None => (new_trace_id(), None, 0x01),
+            };
+            (Some(hub), Some((trace_id, parent_span_id, trace_flags)))
+        }
+        None => (None, None),
+    };
     let max_workers = jobs.max(1);
     let resolved_limits = match prepare_limits(&sess, overrides) {
         Ok(l) => l,
@@ -638,10 +680,22 @@ fn run_session_inner(
                     idx += 1;
                     continue;
                 }
-                let (call, lim_indices) = ready.remove(idx);
+                #[allow(unused_mut)]
+                let (mut call, lim_indices) = ready.remove(idx);
                 for &lim_idx in &lim_indices {
                     active_counts[lim_idx] += 1;
                 }
+                #[cfg(feature = "otel")]
+                let node_span_id = if let Some((ref trace_id, _, trace_flags)) = run_trace {
+                    let sid = new_span_id();
+                    if let Handler::Cmd { env, .. } = &mut call.handler {
+                        env.entry(String::from("TRACEPARENT"))
+                            .or_insert_with(|| format_traceparent(trace_id, &sid, trace_flags));
+                    }
+                    sid
+                } else {
+                    String::new()
+                };
                 let id = call.id.clone();
                 in_flight.insert(id.clone(), Instant::now());
                 if let Some(obs) = observer.as_mut() {
@@ -656,7 +710,12 @@ fn run_session_inner(
                 scope.spawn(move || {
                     let node_id = call.id.clone();
                     let msg = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        exec_timed(&call, cancel)
+                        exec_timed(
+                            &call,
+                            cancel,
+                            #[cfg(feature = "otel")]
+                            node_span_id,
+                        )
                     })) {
                         Ok(outcome) => WorkerMsg::Done(lim_indices, outcome),
                         Err(_) => WorkerMsg::Panicked(lim_indices, node_id),
@@ -694,8 +753,18 @@ fn run_session_inner(
                         }
                         done_count += 1;
                         #[cfg(feature = "otel")]
-                        if let Some(hub) = otel {
-                            emit_node_telemetry(hub, &outcome);
+                        if let (Some(hub), Some((trace_id, parent_span_id, _))) =
+                            (otel, run_trace.as_ref())
+                        {
+                            emit_node_telemetry(
+                                hub,
+                                &outcome,
+                                (
+                                    trace_id.clone(),
+                                    outcome.span_id.clone(),
+                                    parent_span_id.clone(),
+                                ),
+                            );
                         }
                         let ok = outcome.env.is_ok();
                         let error_code = match &outcome.env {

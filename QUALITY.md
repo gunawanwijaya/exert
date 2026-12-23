@@ -21,7 +21,7 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | File | Line % | Region % | Funcs % | Missed Lines |
 | :--- | ---: | ---: | ---: | ---: |
 | `src/bitset.rs` | 93.26% | 92.33% | 97.44% | 23 |
-| `src/canon.rs` | 95.51% | 93.50% | 88.89% | 28 |
+| `src/canon.rs` | 95.67% | 93.92% | 88.89% | 28 |
 | `src/conv/asl.rs` | 96.86% | 95.49% | 76.92% | 7 |
 | `src/conv/bpmn.rs` | 97.30% | 97.45% | 100.00% | 5 |
 | `src/conv/cmmn.rs` | 94.63% | 93.33% | 75.00% | 8 |
@@ -31,26 +31,26 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `src/conv/xml.rs` | 98.21% | 98.36% | 100.00% | 1 |
 | `src/dag.rs` | 88.75% | 88.12% | 76.19% | 45 |
 | `src/fsa.rs` | 87.95% | 86.98% | 97.62% | 98 |
-| `src/main.rs` | 77.41% | 72.58% | 70.00% | 122 |
+| `src/main.rs` | 76.59% | 72.62% | 70.00% | 129 |
 | `src/model.rs` | 100.00% | 100.00% | 100.00% | 0 |
-| `src/otel/mod.rs` | 92.72% | 89.58% | 90.00% | 26 |
+| `src/otel/mod.rs` | 93.69% | 90.18% | 91.67% | 26 |
 | `src/otel/otlp.rs` | 85.75% | 81.84% | 84.00% | 51 |
 | `src/otel/ring.rs` | 96.30% | 96.18% | 100.00% | 5 |
 | `src/query.rs` | 94.32% | 87.59% | 100.00% | 10 |
 | `src/rbac.rs` | 100.00% | 100.00% | 100.00% | 0 |
-| `src/runner.rs` | 85.92% | 84.15% | 91.89% | 77 |
+| `src/runner.rs` | 87.17% | 85.13% | 92.31% | 77 |
 | `src/serve/admin_api.rs` | 79.30% | 78.12% | 81.40% | 106 |
 | `src/serve/auth.rs` | 92.44% | 88.49% | 94.12% | 9 |
 | `src/serve/env_store.rs` | 73.93% | 73.60% | 73.91% | 67 |
-| `src/serve/http.rs` | 78.75% | 75.85% | 81.82% | 112 |
-| `src/serve/mcp_rpc.rs` | 96.85% | 94.64% | 86.36% | 10 |
-| `src/serve/mcp_tools.rs` | 85.71% | 84.10% | 84.21% | 59 |
-| `src/serve/mcp_upstream.rs` | 77.39% | 80.87% | 64.71% | 52 |
+| `src/serve/http.rs` | 79.07% | 75.96% | 81.82% | 112 |
+| `src/serve/mcp_rpc.rs` | 97.08% | 94.96% | 88.46% | 10 |
+| `src/serve/mcp_tools.rs` | 87.53% | 84.90% | 86.96% | 59 |
+| `src/serve/mcp_upstream.rs` | 80.87% | 83.91% | 70.59% | 44 |
 | `src/serve/mod.rs` | 75.16% | 71.51% | 33.33% | 38 |
 | `src/serve/session.rs` | 90.04% | 87.52% | 89.47% | 54 |
 | `src/serve/stdio.rs` | 66.67% | 64.71% | 50.00% | 8 |
 | `src/unsafe_ffi.rs` | 88.48% | 89.55% | 100.00% | 19 |
-| **all rust files** | **87.78%** | **85.41%** | **86.09%** | **1053** |
+| **all rust files** | **88.12%** | **85.73%** | **86.60%** | **1052** |
 <!-- /unit-cover-rust.md -->
 
 ## 2. Artifact Size Budgets (`bench-size.md`)
@@ -58,8 +58,8 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- bench-size.md -->
 | Artifact | Raw Size | Gzip (L9) | Budget |
 | :--- | ---: | ---: | ---: |
-| `exert` (release CLI) | **`1,408,760 B`** | `661,904 B` | `<= 2,000,000 B` |
-| `exert.wasm` (`wasm32` `ffi`) | **`398,440 B`** | `132,447 B` | `<= 450,000 B` |
+| `exert` (release CLI) | **`1,415,768 B`** | `664,896 B` | `<= 2,000,000 B` |
+| `exert.wasm` (`wasm32` `ffi`) | **`402,432 B`** | `133,289 B` | `<= 450,000 B` |
 | `admin.min.html` (`web/admin/` + `lmnop@0.6.1`) | **`244,926 B`** | `81,907 B` | `<= 262,144 B` |
 <!-- /bench-size.md -->
 
@@ -68,9 +68,9 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- bench-exert-core.md -->
 | Workload | Throughput | Elapsed | Detail |
 | :--- | ---: | ---: | :--- |
-| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `169 runs/s` | `296.25 ms` | `fp=5bcdb061` |
-| 2. Two-phase FSA step (2000 transitions) | `49,179 steps/s` | `40.67 ms` | `gates+effects=2` |
-| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `76 queries/s` | `2637.16 ms` | `SmallBitSet` |
+| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `160 runs/s` | `311.64 ms` | `fp=5bcdb061` |
+| 2. Two-phase FSA step (2000 transitions) | `49,317 steps/s` | `40.55 ms` | `gates+effects=2` |
+| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `66 queries/s` | `3050.14 ms` | `SmallBitSet` |
 <!-- /bench-exert-core.md -->
 
 ## 4. Core Unit, Fuzz & Concurrency Matrix (`unit-exert-core.md`)
@@ -111,6 +111,9 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `core_unit` | Positive | `runner_tag_limits_cap_slow_nodes_while_fast_overlaps` |
 | `core_unit` | Positive | `runner_continuous_dispatch_and_live_otel_observer` |
 | `core_unit` | Positive | `fsa_next_ready_calls_orders_errors_deterministically` |
+| `core_unit` | Negative / Guard | `negative_cross_kind_override_rejected` |
+| `core_unit` | Positive | `positive_and_negative_w3c_traceparent_parsing` |
+| `core_unit` | Positive | `positive_runner_propagates_traceparent_to_span_and_subprocess` |
 | `cli_unit` | Positive | `positive_cli_help_and_version` |
 | `cli_unit` | Negative / Guard | `negative_cli_flag_guards` |
 | `cli_unit` | Positive | `positive_cli_folder_meta_root_validate_and_out_file` |
@@ -140,6 +143,8 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `mcp_unit` | Positive | `positive_mcp_tool_result_does_not_duplicate_full_json_payload` |
 | `mcp_unit` | Positive | `positive_and_negative_mcp_canonical_tool_names_and_rbac` |
 | `mcp_unit` | Positive | `positive_and_negative_mcp_standalone_sse_stream_priming_push_and_close` |
+| `mcp_unit` | Positive | `positive_mcp_traceparent_propagation_via_meta` |
+| `mcp_unit` | Positive | `positive_and_negative_mcp_http_traceparent_header_propagation` |
 | `conv_unit` | Positive | `positive_bpmn_roundtrip_and_cross_format_to_asl` |
 | `conv_unit` | Positive | `positive_dmn_roundtrip_preserves_hit_order_priority` |
 | `conv_unit` | Positive | `positive_cmmn_roundtrip_preserves_sentries_and_plan_items` |
@@ -228,6 +233,9 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `OtelSignal` | `enum` | `src/otel/mod.rs` | Unified signal enum used for streaming and local NDJSON persistence. |
 | `format_trace_id` | `fn` | `src/otel/mod.rs` | Formats two 64-bit integers as a 32-char lowercase hex OTel TraceId (non-zero fallback). |
 | `format_span_id` | `fn` | `src/otel/mod.rs` | Formats a 64-bit integer as a 16-char lowercase hex OTel SpanId (non-zero fallback). |
+| `TraceContext` | `struct` | `src/otel/mod.rs` | Parsed W3C Trace Context (`traceparent`) header fields. |
+| `parse_traceparent` | `fn` | `src/otel/mod.rs` | Parses a W3C `traceparent` value (`00-<32hex>-<16hex>-<2hex>`), rejecting invalid or all-zero IDs. |
+| `format_traceparent` | `fn` | `src/otel/mod.rs` | Formats a W3C `traceparent` version-00 header value (`00-<trace_id>-<span_id>-<flags>`). |
 | `encode_traces_json` | `fn` | `src/otel/otlp.rs` | Encodes `spans` into an OTLP/HTTP JSON `ExportTraceServiceRequest` payload (`/v1/traces`). |
 | `RingStats` | `struct` | `src/otel/ring.rs` | Cumulative and live buffer counts for [`OtelRing`]. |
 | `OtelRing` | `struct` | `src/otel/ring.rs` | Bounded Sans-I/O ring buffer for spans, logs, and metrics (`#![no_std]` + `alloc`). |
@@ -255,6 +263,7 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `run_session_observed` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] with continuous `Check` dispatch, `tag_limits`, and a live [`RunEvent`] observer. |
 | `run_session_traced` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] honoring `meta.tag_limits` and emits live per-node OTel telemetry. |
 | `run_session_traced_observed` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] with continuous `Check` dispatch, `tag_limits`, live OTel emission, and a [`RunEvent`] observer. |
+| `run_session_traced_with_parent` | `fn` | `src/runner.rs` | Drives a Sans-I/O [`Session`] with continuous `Check` dispatch, `tag_limits`, live OTel emission correlated to an optional W3C parent trace, and a [`RunEvent`] observer. |
 | `OPENAPI_ADMIN_JSON` | `const` | `src/serve/admin_api.rs` | Embedded single-truth OpenAPI 3.1.0 specification for `/admin/*`. |
 | `ApiResp` | `struct` | `src/serve/admin_api.rs` | Simple HTTP response returned by Admin API handlers. |
 | `load_admin_html` | `fn` | `src/serve/admin_api.rs` | Loads `target/.cache/exert/bundle/admin.min.html` (or fallback HTML if unbuilt). |

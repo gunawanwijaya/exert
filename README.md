@@ -3,7 +3,7 @@
 <!-- doc-badges.md -->
 [![CI](https://github.com/gunawanwijaya/exert/actions/workflows/ci.yml/badge.svg)](https://github.com/gunawanwijaya/exert/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/badge/release-v0.7.0-orange)](https://github.com/gunawanwijaya/exert/releases)
-[![Coverage](https://img.shields.io/badge/exert%20cov-87.78%25-brightgreen)](./QUALITY.md)
+[![Coverage](https://img.shields.io/badge/exert%20cov-88.12%25-brightgreen)](./QUALITY.md)
 [![no_std](https://img.shields.io/badge/lite%20%2B%20otel--core-no__std%20%2B%20wasm32-blue)](./docs/exert.md)
 [![Unsafe](https://img.shields.io/badge/unsafe-quarantined-success)](./.exert.jsonl)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
@@ -21,7 +21,7 @@ This root README is the **at-a-glance checkpoint for `v0.7.0`**. Philosophy, sha
 | :--- | :--- | :--- |
 | **[`docs/exert.md`](./docs/exert.md)** | Crate topology, `.exert.jsonl` v0.7 semantics, philosophy, quirks & non-goals | `no_std` feature DAG, whole-token bindings, `jobs <= 32`, `tag_limits` |
 | **[`docs/web-admin.md`](./docs/web-admin.md)** | Single-file `lmnop@0.6.1` Admin Workbench (`admin.min.html`) | Loopback-only, CSRF + CAS `409`, `event: run` SSE, `<= 262,144 B` |
-| **[`docs/law-engine.md`](./docs/law-engine.md)** | Law vs. Runtime contract, delegation model, provenance & `v0.8.0` spec | Zero embedded DSLs, `override`/`E_DUP_ID`, `canon_sha`/`auth_sha`, `traceparent` |
+| **[`docs/law-engine.md`](./docs/law-engine.md)** | Law vs. Runtime boundary, KISS contract, Inside/Outside bounds & `v0.8.0` freeze | Delegation-only, `data` XOR `errors`, `E_DUP_ID`/`E_OVERLAY_KIND`, `traceparent` |
 | **[`docs/releases.md`](./docs/releases.md)** | Single-crate feature profiles, hard budgets & draft-release checklist | `cli <= 2 MB`, `wasm <= 450 KB`, `admin <= 256 KiB`, `musl` CI profile |
 | **[`QUALITY.md`](./QUALITY.md)** | Auto-synced coverage, artifact budgets, benchmarks & test matrix | 8 `X01`–`X08` gates, `>= 85%` cov, `0` browser errors in CDP |
 | **[`schemas/openapi.admin.json`](./schemas/openapi.admin.json)** | Single-truth OpenAPI 3.1.0 contract for `/admin/*` | Strict `deny_unknown_fields`, `ExertError.hint` |

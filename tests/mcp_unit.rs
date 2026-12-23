@@ -2200,3 +2200,196 @@ fn positive_and_negative_mcp_standalone_sse_stream_priming_push_and_close() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn positive_mcp_traceparent_propagation_via_meta() {
+    let body = format!(
+        "{}\n",
+        json!({
+            "kind": "gate",
+            "id": "tp_gate",
+            "cmd": ["sh", "-c", r#"printf '{"tp":"%s"}' "$TRACEPARENT""#],
+        }),
+    );
+    let (dir, file) = temp_canon("traceparent_meta", &body);
+    let hub = SessionHub::open(vec![file.display().to_string()]).expect("open hub");
+
+    let trace_id = "11111111111111111111111111111111";
+    let parent_span = "2222222222222222";
+    let inbound_tp = format!("00-{trace_id}-{parent_span}-01");
+
+    let out = dispatch_rpc(
+        &hub,
+        "s_tp",
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "tools/call",
+            "params": {
+                "name": "exert_check",
+                "arguments": { "targets": ["tp_gate"] },
+                "_meta": { "traceparent": inbound_tp }
+            }
+        }),
+    );
+    let resp = out.response.expect("rpc response");
+    let text = resp["result"]["content"][0]["text"]
+        .as_str()
+        .expect("content[0].text");
+    let env: serde_json::Value = serde_json::from_str(text).expect("envelope json");
+    let sub_tp = env["data"]["results"]["tp_gate"]["tp"]
+        .as_str()
+        .expect("subprocess TRACEPARENT");
+
+    let snap = hub.otel.snapshot_json(32);
+    let spans = snap["spans"].as_array().expect("spans");
+    let tool_span = spans
+        .iter()
+        .find(|s| s["name"].as_str() == Some("mcp.tool.exert_check"))
+        .expect("mcp.tool.exert_check span");
+    let node_span = spans
+        .iter()
+        .find(|s| s["name"].as_str() == Some("exec.node.tp_gate"))
+        .expect("exec.node.tp_gate span");
+
+    let tool_sid = tool_span["span_id"].as_str().expect("tool span_id");
+    let node_sid = node_span["span_id"].as_str().expect("node span_id");
+    assert_eq!(tool_span["trace_id"].as_str(), Some(trace_id));
+    assert_eq!(tool_span["parent_span_id"].as_str(), Some(parent_span));
+    assert_eq!(node_span["trace_id"].as_str(), Some(trace_id));
+    assert_eq!(node_span["parent_span_id"].as_str(), Some(tool_sid));
+    assert_eq!(sub_tp, format!("00-{trace_id}-{node_sid}-01"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn positive_and_negative_mcp_http_traceparent_header_propagation() {
+    use exert::otel::parse_traceparent;
+
+    let body = format!(
+        "{}\n{}\n",
+        json!({
+            "kind": "gate",
+            "id": "tp_http",
+            "cmd": ["sh", "-c", r#"printf '{"tp":"%s"}' "$TRACEPARENT""#],
+        }),
+        json!({
+            "kind": "gate",
+            "id": "tp_fallback",
+            "cmd": ["sh", "-c", r#"printf '{"tp":"%s"}' "$TRACEPARENT""#],
+        }),
+    );
+    let (dir, file) = temp_canon("traceparent_http", &body);
+    let hub = SessionHub::open(vec![file.display().to_string()]).expect("open hub");
+
+    let (listener, addr) = bind_http_listener(Some(0)).expect("bind ephemeral");
+    let hub_srv = Arc::clone(&hub);
+    thread::spawn(move || serve_http_loop(hub_srv, listener));
+
+    fn post_mcp(
+        addr: std::net::SocketAddr,
+        traceparent_hdr: &str,
+        payload: &serde_json::Value,
+    ) -> String {
+        let req_body = serde_json::to_string(payload).unwrap();
+        let raw = format!(
+            "POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nTraceparent: {traceparent_hdr}\r\nContent-Length: {}\r\n\r\n{req_body}",
+            req_body.len()
+        );
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.write_all(raw.as_bytes()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    }
+
+    // 1. Valid HTTP Traceparent header correlates spans and overrides _meta.traceparent
+    let trace_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let parent_span = "bbbbbbbbbbbbbbbb";
+    let hdr_tp = format!("00-{trace_id}-{parent_span}-01");
+    let raw_ok = post_mcp(
+        addr,
+        &hdr_tp,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "tools/call",
+            "params": {
+                "name": "exert_check",
+                "arguments": { "targets": ["tp_http"] },
+                "_meta": { "traceparent": "00-99999999999999999999999999999999-8888888888888888-01" }
+            }
+        }),
+    );
+    assert!(raw_ok.starts_with("HTTP/1.1 200 OK"), "got: {raw_ok}");
+    let (_, ok_body) = raw_ok.split_once("\r\n\r\n").expect("http body");
+    let rpc_ok: serde_json::Value = serde_json::from_str(ok_body).expect("rpc json");
+    let env_ok: serde_json::Value =
+        serde_json::from_str(rpc_ok["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let sub_tp_ok = env_ok["data"]["results"]["tp_http"]["tp"].as_str().unwrap();
+
+    // 2. Malformed HTTP Traceparent header falls back cleanly to a fresh root trace
+    let raw_fb = post_mcp(
+        addr,
+        "not-a-valid-traceparent",
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 102,
+            "method": "tools/call",
+            "params": {
+                "name": "exert_check",
+                "arguments": { "targets": ["tp_fallback"] }
+            }
+        }),
+    );
+    assert!(raw_fb.starts_with("HTTP/1.1 200 OK"), "got: {raw_fb}");
+    let (_, fb_body) = raw_fb.split_once("\r\n\r\n").expect("http body");
+    let rpc_fb: serde_json::Value = serde_json::from_str(fb_body).expect("rpc json");
+    let env_fb: serde_json::Value =
+        serde_json::from_str(rpc_fb["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let sub_tp_fb = env_fb["data"]["results"]["tp_fallback"]["tp"]
+        .as_str()
+        .unwrap();
+
+    let snap = hub.otel.snapshot_json(32);
+    let spans = snap["spans"].as_array().expect("spans");
+
+    // Verify valid HTTP header chain: parent_span -> mcp.tool.exert_check -> exec.node.tp_http -> subprocess
+    let node_ok = spans
+        .iter()
+        .find(|s| s["name"].as_str() == Some("exec.node.tp_http"))
+        .expect("exec.node.tp_http span");
+    let node_ok_sid = node_ok["span_id"].as_str().unwrap();
+    let tool_ok_sid = node_ok["parent_span_id"].as_str().unwrap();
+    let tool_ok = spans
+        .iter()
+        .find(|s| s["span_id"].as_str() == Some(tool_ok_sid))
+        .expect("parent mcp.tool span for tp_http");
+    assert_eq!(tool_ok["name"].as_str(), Some("mcp.tool.exert_check"));
+    assert_eq!(tool_ok["trace_id"].as_str(), Some(trace_id));
+    assert_eq!(tool_ok["parent_span_id"].as_str(), Some(parent_span));
+    assert_eq!(node_ok["trace_id"].as_str(), Some(trace_id));
+    assert_eq!(sub_tp_ok, format!("00-{trace_id}-{node_ok_sid}-01"));
+
+    // Verify malformed header fallback: None -> fresh root mcp.tool -> exec.node.tp_fallback -> subprocess
+    let fb_ctx = parse_traceparent(sub_tp_fb).expect("fallback subprocess gets valid TRACEPARENT");
+    assert_ne!(fb_ctx.trace_id, trace_id);
+    let node_fb = spans
+        .iter()
+        .find(|s| s["name"].as_str() == Some("exec.node.tp_fallback"))
+        .expect("exec.node.tp_fallback span");
+    let tool_fb_sid = node_fb["parent_span_id"].as_str().unwrap();
+    let tool_fb = spans
+        .iter()
+        .find(|s| s["span_id"].as_str() == Some(tool_fb_sid))
+        .expect("parent mcp.tool span for tp_fallback");
+    assert_eq!(tool_fb["name"].as_str(), Some("mcp.tool.exert_check"));
+    assert!(tool_fb["parent_span_id"].is_null());
+    assert_eq!(node_fb["trace_id"].as_str(), Some(fb_ctx.trace_id.as_str()));
+    assert_eq!(node_fb["span_id"].as_str(), Some(fb_ctx.span_id.as_str()));
+
+    let _ = fs::remove_dir_all(&dir);
+}

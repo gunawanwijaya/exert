@@ -2,7 +2,7 @@
 
 use crate::model::{Envelope, ExertError};
 use crate::serve::admin_api::{ApiResp, handle_admin_request, query_param};
-use crate::serve::mcp_rpc::{dispatch_rpc_as, dispatch_rpc_stream};
+use crate::serve::mcp_rpc::{dispatch_rpc_as_traced, dispatch_rpc_stream_traced};
 use crate::serve::session::SessionHub;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -367,6 +367,7 @@ fn handle_mcp_http(hub: &SessionHub, stream: &mut TcpStream, req: &HttpReq, acto
                 .headers
                 .get("accept")
                 .is_some_and(|a| a.contains("text/event-stream"));
+            let traceparent = req.headers.get("traceparent").map(String::as_str);
             if wants_sse && msg.get("id").is_some() {
                 let mut sse_started = false;
                 let mut write_err = false;
@@ -392,7 +393,14 @@ fn handle_mcp_http(hub: &SessionHub, stream: &mut TcpStream, req: &HttpReq, acto
                         write_err = true;
                     }
                 };
-                let outcome = dispatch_rpc_stream(hub, &sess_id, actor, &msg, &mut emit_sse);
+                let outcome = dispatch_rpc_stream_traced(
+                    hub,
+                    &sess_id,
+                    actor,
+                    traceparent,
+                    &msg,
+                    &mut emit_sse,
+                );
                 for n in outcome.notifications {
                     emit_sse(n);
                 }
@@ -407,7 +415,7 @@ fn handle_mcp_http(hub: &SessionHub, stream: &mut TcpStream, req: &HttpReq, acto
                 return;
             }
 
-            let outcome = dispatch_rpc_as(hub, &sess_id, actor, &msg);
+            let outcome = dispatch_rpc_as_traced(hub, &sess_id, actor, traceparent, &msg);
             let Some(response) = outcome.response else {
                 let mut resp = ApiResp::json(202, &json!({}));
                 resp.body.clear();

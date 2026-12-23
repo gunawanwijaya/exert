@@ -478,7 +478,7 @@ pub fn is_valid_record_id(raw: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
 }
 
-fn record_meta(rec: &Record) -> Option<(&str, bool, &TagMap)> {
+fn record_meta(rec: &Record) -> Option<(&str, &'static str, bool, &TagMap)> {
     match rec {
         Record::Meta { .. } => None,
         Record::State {
@@ -486,55 +486,55 @@ fn record_meta(rec: &Record) -> Option<(&str, bool, &TagMap)> {
             r#override,
             tags,
             ..
-        }
-        | Record::Fact {
+        } => Some((id.as_str(), "state", *r#override, tags)),
+        Record::Fact {
             id,
             r#override,
             tags,
             ..
-        }
-        | Record::Tool {
+        } => Some((id.as_str(), "fact", *r#override, tags)),
+        Record::Tool {
             id,
             r#override,
             tags,
             ..
-        }
-        | Record::Gate {
+        } => Some((id.as_str(), "tool", *r#override, tags)),
+        Record::Gate {
             id,
             r#override,
             tags,
             ..
-        }
-        | Record::Edge {
+        } => Some((id.as_str(), "gate", *r#override, tags)),
+        Record::Edge {
             id,
             r#override,
             tags,
             ..
-        }
-        | Record::Upstream {
+        } => Some((id.as_str(), "edge", *r#override, tags)),
+        Record::Upstream {
             id,
             r#override,
             tags,
             ..
-        }
-        | Record::Decision {
+        } => Some((id.as_str(), "upstream", *r#override, tags)),
+        Record::Decision {
             id,
             r#override,
             tags,
             ..
-        }
-        | Record::Acl {
+        } => Some((id.as_str(), "decision", *r#override, tags)),
+        Record::Acl {
             id,
             r#override,
             tags,
             ..
-        }
-        | Record::Actor {
+        } => Some((id.as_str(), "acl", *r#override, tags)),
+        Record::Actor {
             id,
             r#override,
             tags,
             ..
-        } => Some((id.as_str(), *r#override, tags)),
+        } => Some((id.as_str(), "actor", *r#override, tags)),
     }
 }
 
@@ -619,7 +619,7 @@ impl Canon {
         let mut actors = BTreeMap::new();
         let mut exec_order = Vec::new();
         let mut records = Vec::new();
-        let mut id_locs: BTreeMap<String, String> = BTreeMap::new();
+        let mut id_locs: BTreeMap<String, (String, &'static str)> = BTreeMap::new();
         let mut tag_interner = TagInterner::new();
         let mut record_tag_bits = BTreeMap::new();
 
@@ -670,7 +670,7 @@ impl Canon {
                 };
 
                 let mut tag_bits = SmallBitSet::new();
-                if let Some((id, is_override, tags)) = record_meta(&rec) {
+                if let Some((id, kind_name, is_override, tags)) = record_meta(&rec) {
                     if !is_valid_record_id(id) {
                         errors.push(
                             ExertError::new(
@@ -686,17 +686,32 @@ impl Canon {
                         );
                         continue;
                     }
-                    if let Some(prev_loc) = id_locs.get(id)
-                        && !is_override
-                    {
-                        errors.push(ExertError::new(
-                            "E_DUP_ID",
-                            Some(id.to_string()),
-                            format!(
-                                "id '{id}' in {loc} conflicts with {prev_loc} (namespace the id or set \"override\": true)"
-                            ),
-                        ));
-                        continue;
+                    if let Some((prev_loc, prev_kind)) = id_locs.get(id) {
+                        if !is_override {
+                            errors.push(ExertError::new(
+                                "E_DUP_ID",
+                                Some(id.to_string()),
+                                format!(
+                                    "id '{id}' in {loc} conflicts with {prev_loc} (namespace the id or set \"override\": true)"
+                                ),
+                            ));
+                            continue;
+                        }
+                        if *prev_kind != kind_name {
+                            errors.push(
+                                ExertError::new(
+                                    "E_OVERLAY_KIND",
+                                    Some(id.to_string()),
+                                    format!(
+                                        "cannot override {prev_kind} '{id}' in {prev_loc} with {kind_name} in {loc}"
+                                    ),
+                                )
+                                .with_hint(format!(
+                                    "keep kind '{prev_kind}' when overriding '{id}', or choose a distinct id"
+                                )),
+                            );
+                            continue;
+                        }
                     }
                     match tag_interner.register_tags(tags, &loc, id) {
                         Ok(bits) => {
@@ -708,7 +723,7 @@ impl Canon {
                             continue;
                         }
                     }
-                    id_locs.insert(id.to_string(), loc.clone());
+                    id_locs.insert(id.to_string(), (loc.clone(), kind_name));
                 }
 
                 match &rec {

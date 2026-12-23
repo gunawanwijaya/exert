@@ -46,7 +46,7 @@ jobs:
             ${{ runner.os }}-exert-
 
       - name: Install no_std & wasm32 targets
-        run: rustup target add wasm32-unknown-unknown thumbv6m-none-eabi
+        run: rustup target add wasm32-unknown-unknown thumbv6m-none-eabi x86_64-unknown-linux-musl
 
       - name: Install Web dependencies
         run: npm --prefix web ci
@@ -59,6 +59,7 @@ jobs:
           cargo check --no-default-features --features "otel-core" --target thumbv6m-none-eabi
           cargo check --no-default-features --features "otel-core" --target wasm32-unknown-unknown
           cargo check --no-default-features --features "lite,rbac,query,conv,otel-core" --target wasm32-unknown-unknown
+          cargo check --no-default-features --features "cli" --target x86_64-unknown-linux-musl
 
       - name: Verify official opentelemetry-proto wire parity
         run: cargo test --manifest-path tests/otel-parity/Cargo.toml

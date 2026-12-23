@@ -4,10 +4,13 @@ use crate::bitset::FilterExpr;
 use crate::canon::{Canon, SourceDoc};
 use crate::fsa::Session;
 use crate::model::{Envelope, ExertError};
-use crate::otel::{KeyValue, MetricKind, MetricValue, SpanKind, StatusCode, now_ns};
+use crate::otel::{
+    KeyValue, MetricKind, MetricValue, SpanKind, StatusCode, TraceContext, new_span_id,
+    new_trace_id, now_ns, parse_traceparent,
+};
 use crate::query::{QueryOpts, query_canon};
 use crate::runner::{
-    MAX_JOBS, RunEvent, format_active_nodes, resolve_jobs, run_session_traced_observed,
+    MAX_JOBS, RunEvent, format_active_nodes, resolve_jobs, run_session_traced_with_parent,
 };
 use crate::serve::session::SessionHub;
 use serde_json::{Value, json};
@@ -177,6 +180,7 @@ fn run_traced_with_progress(
     jobs: usize,
     progress_token: Option<&Value>,
     cancel: Option<&AtomicBool>,
+    parent_trace: Option<&TraceContext>,
     emit: &mut dyn FnMut(Value),
 ) -> Value {
     let empty_limits = BTreeMap::new();
@@ -262,12 +266,12 @@ fn run_traced_with_progress(
             RunEvent::NodeStart { .. } | RunEvent::RunDone { .. } => {}
         }
     };
-    wrap_envelope(run_session_traced_observed(
+    wrap_envelope(run_session_traced_with_parent(
         sess,
         jobs,
         &empty_limits,
         cancel,
-        &hub.otel,
+        (&hub.otel, parent_trace),
         Some(&mut on_event),
     ))
 }
@@ -299,7 +303,34 @@ pub fn call_tool_for_actor_stream(
     cancel: Option<&AtomicBool>,
     emit: &mut dyn FnMut(Value),
 ) -> Value {
+    call_tool_for_actor_traced(hub, actor, name, args, (progress_token, None), cancel, emit)
+}
+
+pub(crate) fn call_tool_for_actor_traced(
+    hub: &SessionHub,
+    actor: Option<&str>,
+    name: &str,
+    args: &Value,
+    meta: (Option<&Value>, Option<&str>),
+    cancel: Option<&AtomicBool>,
+    emit: &mut dyn FnMut(Value),
+) -> Value {
+    let (progress_token, traceparent) = meta;
     let start_ns = now_ns();
+    let inbound = traceparent.and_then(parse_traceparent);
+    let tool_trace_id = inbound
+        .as_ref()
+        .map(|c| c.trace_id.clone())
+        .unwrap_or_else(new_trace_id);
+    let tool_span_id = new_span_id();
+    let tool_parent_id = inbound.as_ref().map(|c| c.span_id.clone());
+    let tool_flags = inbound.as_ref().map_or(0x01, |c| c.trace_flags);
+    let child_ctx = TraceContext {
+        trace_id: tool_trace_id.clone(),
+        span_id: tool_span_id.clone(),
+        trace_flags: tool_flags,
+    };
+    let tool_ids = (tool_trace_id, tool_span_id, tool_parent_id);
 
     if !hub.allows_tool(actor, name) {
         let res = err_result(
@@ -307,7 +338,7 @@ pub fn call_tool_for_actor_stream(
             Some(name.to_string()),
             format!("actor is not permitted to invoke tool '{name}'"),
         );
-        record_tool_telemetry(hub, name, start_ns, false);
+        record_tool_telemetry(hub, name, start_ns, false, tool_ids);
         return res;
     }
 
@@ -360,7 +391,15 @@ pub fn call_tool_for_actor_stream(
                         let facts = extract_facts(args);
                         let sess =
                             Session::check_filtered(hub.canon_snapshot(), targets, &filters, facts);
-                        run_traced_with_progress(hub, sess, jobs, progress_token, cancel, emit)
+                        run_traced_with_progress(
+                            hub,
+                            sess,
+                            jobs,
+                            progress_token,
+                            cancel,
+                            Some(&child_ctx),
+                            emit,
+                        )
                     }
                     Err(e) => wrap_envelope(Envelope::err(vec![e])),
                 }
@@ -380,7 +419,15 @@ pub fn call_tool_for_actor_stream(
                 let event = args.get("event").and_then(Value::as_str).map(String::from);
                 let facts = extract_facts(args);
                 let sess = Session::probe(hub.canon_snapshot(), state.to_string(), event, facts);
-                run_traced_with_progress(hub, sess, 1, progress_token, cancel, emit)
+                run_traced_with_progress(
+                    hub,
+                    sess,
+                    1,
+                    progress_token,
+                    cancel,
+                    Some(&child_ctx),
+                    emit,
+                )
             }
         }
         "exert_step" => {
@@ -409,7 +456,15 @@ pub fn call_tool_for_actor_stream(
                     facts,
                     dry_run,
                 );
-                run_traced_with_progress(hub, sess, 1, progress_token, cancel, emit)
+                run_traced_with_progress(
+                    hub,
+                    sess,
+                    1,
+                    progress_token,
+                    cancel,
+                    Some(&child_ctx),
+                    emit,
+                )
             }
         }
         "exert_query" => {
@@ -492,7 +547,7 @@ pub fn call_tool_for_actor_stream(
             if canon.execs.contains_key(other) {
                 let facts = extract_facts(args);
                 let sess = Session::check(canon, vec![other.to_string()], facts);
-                run_traced_with_progress(hub, sess, 1, None, cancel, emit)
+                run_traced_with_progress(hub, sess, 1, None, cancel, Some(&child_ctx), emit)
             } else if let Some(up_res) = hub.try_call_upstream(other, args) {
                 match up_res {
                     Ok(v) => v,
@@ -522,19 +577,26 @@ pub fn call_tool_for_actor_stream(
         .get("isError")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    record_tool_telemetry(hub, name, start_ns, ok);
+    record_tool_telemetry(hub, name, start_ns, ok, tool_ids);
 
     result
 }
 
-fn record_tool_telemetry(hub: &SessionHub, name: &str, start_ns: u64, ok: bool) {
+fn record_tool_telemetry(
+    hub: &SessionHub,
+    name: &str,
+    start_ns: u64,
+    ok: bool,
+    ids: (String, String, Option<String>),
+) {
     let end_ns = now_ns();
     let dur_ms = end_ns.saturating_sub(start_ns) as f64 / 1_000_000.0;
     let attrs = vec![
         KeyValue::str("mcp.tool", name),
         KeyValue::bool("mcp.ok", ok),
     ];
-    hub.otel.emit_span(
+    hub.otel.emit_span_traced(
+        ids,
         format!("mcp.tool.{name}"),
         SpanKind::Server,
         (start_ns, end_ns),

@@ -293,6 +293,60 @@ pub fn format_span_id(v: u64) -> String {
     format!("{:016x}", if v == 0 { 1 } else { v })
 }
 
+/// Parsed W3C Trace Context (`traceparent`) header fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraceContext {
+    /// 32-char lowercase hex TraceId (non-zero).
+    pub trace_id: String,
+    /// 16-char lowercase hex parent SpanId (non-zero).
+    pub span_id: String,
+    /// 8-bit W3C trace flags (bit 0 = sampled).
+    pub trace_flags: u8,
+}
+
+impl TraceContext {
+    /// Formats this context as a W3C `traceparent` version-00 header value.
+    pub fn to_traceparent(&self) -> String {
+        format_traceparent(&self.trace_id, &self.span_id, self.trace_flags)
+    }
+}
+
+fn is_lower_hex_len(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Parses a W3C `traceparent` value (`00-<32hex>-<16hex>-<2hex>`), rejecting invalid or all-zero IDs.
+pub fn parse_traceparent(raw: &str) -> Option<TraceContext> {
+    let mut parts = raw.trim().split('-');
+    let version = parts.next()?;
+    let trace_id = parts.next()?;
+    let span_id = parts.next()?;
+    let flags_hex = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    if version != "00"
+        || !is_lower_hex_len(trace_id, 32)
+        || !is_lower_hex_len(span_id, 16)
+        || !is_lower_hex_len(flags_hex, 2)
+        || !trace_id.bytes().any(|b| b != b'0')
+        || !span_id.bytes().any(|b| b != b'0')
+    {
+        return None;
+    }
+    let trace_flags = u8::from_str_radix(flags_hex, 16).ok()?;
+    Some(TraceContext {
+        trace_id: String::from(trace_id),
+        span_id: String::from(span_id),
+        trace_flags,
+    })
+}
+
+/// Formats a W3C `traceparent` version-00 header value (`00-<trace_id>-<span_id>-<flags>`).
+pub fn format_traceparent(trace_id: &str, span_id: &str, trace_flags: u8) -> String {
+    format!("00-{trace_id}-{span_id}-{trace_flags:02x}")
+}
+
 #[cfg(feature = "otel")]
 mod std_hub {
     use super::otlp::{OtlpHttpExporter, parse_kv_pairs};
@@ -456,6 +510,34 @@ mod std_hub {
             seq
         }
 
+        /// Records a timed span bound to an explicit `(trace_id, span_id, parent_span_id)` tuple.
+        pub fn emit_span_traced(
+            &self,
+            ids: (String, String, Option<String>),
+            name: impl Into<String>,
+            kind: SpanKind,
+            times_ns: (u64, u64),
+            status: (StatusCode, &str),
+            attributes: Vec<KeyValue>,
+        ) -> u64 {
+            let (trace_id, span_id, parent_span_id) = ids;
+            let (start_ns, end_ns) = times_ns;
+            let (status_code, status_message) = status;
+            self.record_span(SpanData {
+                seq: 0,
+                trace_id,
+                span_id,
+                parent_span_id,
+                name: name.into(),
+                kind,
+                start_time_unix_nano: start_ns,
+                end_time_unix_nano: end_ns.max(start_ns),
+                status_code,
+                status_message: status_message.to_string(),
+                attributes,
+            })
+        }
+
         /// Convenience helper to record a timed span in one call.
         pub fn emit_span(
             &self,
@@ -465,21 +547,14 @@ mod std_hub {
             status: (StatusCode, &str),
             attributes: Vec<KeyValue>,
         ) -> u64 {
-            let (start_ns, end_ns) = times_ns;
-            let (status_code, status_message) = status;
-            self.record_span(SpanData {
-                seq: 0,
-                trace_id: new_trace_id(),
-                span_id: new_span_id(),
-                parent_span_id: None,
-                name: name.into(),
+            self.emit_span_traced(
+                (new_trace_id(), new_span_id(), None),
+                name,
                 kind,
-                start_time_unix_nano: start_ns,
-                end_time_unix_nano: end_ns.max(start_ns),
-                status_code,
-                status_message: status_message.to_string(),
+                times_ns,
+                status,
                 attributes,
-            })
+            )
         }
 
         /// Records a structured log entry.

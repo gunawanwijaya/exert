@@ -1777,3 +1777,161 @@ fn fsa_next_ready_calls_orders_errors_deterministically() {
     let err_ids: Vec<Option<&str>> = errors.iter().map(|e| e.id.as_deref()).collect();
     assert_eq!(err_ids, vec![Some("g1"), Some("g3")]);
 }
+
+#[test]
+fn negative_cross_kind_override_rejected() {
+    let base = format!(
+        "{}\n{}\n",
+        serde_json::json!({"kind": "fact", "id": "shared_id", "default": 1}),
+        serde_json::json!({"kind": "tool", "id": "exec_id", "op": "host_tool"}),
+    );
+    let patch = format!(
+        "{}\n{}\n",
+        serde_json::json!({"kind": "gate", "id": "shared_id", "override": true, "op": "host_gate"}),
+        serde_json::json!({"kind": "gate", "id": "exec_id", "override": true, "op": "host_gate"}),
+    );
+    let errs = Canon::parse_sources(&[
+        SourceDoc {
+            name: "base.jsonl",
+            root: ".",
+            content: &base,
+        },
+        SourceDoc {
+            name: "patch.jsonl",
+            root: ".",
+            content: &patch,
+        },
+    ])
+    .expect_err("cross-kind overrides must fail closed");
+    assert_eq!(errs.len(), 2);
+    assert_eq!(errs[0].code, "E_OVERLAY_KIND");
+    assert_eq!(errs[0].id.as_deref(), Some("shared_id"));
+    assert!(errs[0].hint.as_deref().unwrap_or("").contains("fact"));
+    assert_eq!(errs[1].code, "E_OVERLAY_KIND");
+    assert_eq!(errs[1].id.as_deref(), Some("exec_id"));
+    assert!(errs[1].hint.as_deref().unwrap_or("").contains("tool"));
+}
+
+#[cfg(feature = "otel-core")]
+#[test]
+fn positive_and_negative_w3c_traceparent_parsing() {
+    use exert::otel::{TraceContext, format_traceparent, parse_traceparent};
+
+    let raw = "  00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01  ";
+    let parsed = parse_traceparent(raw).expect("valid traceparent");
+    assert_eq!(
+        parsed,
+        TraceContext {
+            trace_id: String::from("4bf92f3577b34da6a3ce929d0e0e4736"),
+            span_id: String::from("00f067aa0ba902b7"),
+            trace_flags: 0x01,
+        }
+    );
+    assert_eq!(
+        parsed.to_traceparent(),
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    );
+    assert_eq!(
+        format_traceparent(&parsed.trace_id, &parsed.span_id, 0x00),
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00"
+    );
+
+    for bad in [
+        "",
+        "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        "00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01",
+        "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
+        "00-4bf92f3577b34da6a3ce929d0e0e473-00f067aa0ba902b7-01",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b-01",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-1",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra",
+        "00-4bf92f3577b34da6a3ce929d0e0e473g-00f067aa0ba902b7-01",
+    ] {
+        assert!(
+            parse_traceparent(bad).is_none(),
+            "expected invalid traceparent '{bad}' to be rejected"
+        );
+    }
+}
+
+#[cfg(all(feature = "cmd", feature = "otel", unix))]
+#[test]
+fn positive_runner_propagates_traceparent_to_span_and_subprocess() {
+    use exert::otel::{OtelHub, TraceContext, parse_traceparent};
+    use std::collections::BTreeMap;
+
+    let src = format!(
+        "{}\n{}\n",
+        serde_json::json!({
+            "kind": "gate",
+            "id": "tp_auto",
+            "cmd": ["sh", "-c", r#"printf '{"tp":"%s"}' "$TRACEPARENT""#],
+        }),
+        serde_json::json!({
+            "kind": "gate",
+            "id": "tp_explicit",
+            "cmd": ["sh", "-c", r#"printf '{"tp":"%s"}' "$TRACEPARENT""#],
+            "env": {
+                "TRACEPARENT": "00-ffffffffffffffffffffffffffffffff-eeeeeeeeeeeeeeee-00"
+            },
+        }),
+    );
+    let canon = Canon::parse_sources(&[SourceDoc {
+        name: "tp.jsonl",
+        root: ".",
+        content: &src,
+    }])
+    .expect("parse");
+    let sess = Session::check(
+        canon,
+        vec![String::from("tp_auto"), String::from("tp_explicit")],
+        BTreeMap::new(),
+    );
+    let parent = TraceContext {
+        trace_id: String::from("4bf92f3577b34da6a3ce929d0e0e4736"),
+        span_id: String::from("00f067aa0ba902b7"),
+        trace_flags: 0x01,
+    };
+    let otel = OtelHub::local(64, None);
+    let env = exert::runner::run_session_traced_with_parent(
+        sess,
+        2,
+        &BTreeMap::new(),
+        None,
+        (&otel, Some(&parent)),
+        None,
+    );
+    let exert::model::Envelope::Data { data } = env else {
+        panic!("expected ok envelope, got {env:?}");
+    };
+
+    let auto_tp = data["results"]["tp_auto"]["tp"]
+        .as_str()
+        .expect("tp_auto stdout tp");
+    let explicit_tp = data["results"]["tp_explicit"]["tp"]
+        .as_str()
+        .expect("tp_explicit stdout tp");
+    assert_eq!(
+        explicit_tp,
+        "00-ffffffffffffffffffffffffffffffff-eeeeeeeeeeeeeeee-00"
+    );
+
+    let child_ctx = parse_traceparent(auto_tp).expect("valid child TRACEPARENT");
+    assert_eq!(child_ctx.trace_id, parent.trace_id);
+    assert_eq!(child_ctx.trace_flags, 0x01);
+    assert_ne!(child_ctx.span_id, parent.span_id);
+
+    let snap = otel.snapshot_json(16);
+    let spans = snap["spans"].as_array().expect("spans");
+    let s_auto = spans
+        .iter()
+        .find(|s| s["name"].as_str() == Some("exec.node.tp_auto"))
+        .expect("exec.node.tp_auto span");
+    assert_eq!(s_auto["trace_id"].as_str(), Some(parent.trace_id.as_str()));
+    assert_eq!(
+        s_auto["parent_span_id"].as_str(),
+        Some(parent.span_id.as_str())
+    );
+    assert_eq!(s_auto["span_id"].as_str(), Some(child_ctx.span_id.as_str()));
+}

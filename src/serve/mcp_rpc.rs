@@ -2,7 +2,7 @@
 
 use crate::otel::{KeyValue, MetricKind, MetricValue};
 use crate::query::read_node_resource;
-use crate::serve::mcp_tools::{call_tool_for_actor_stream, list_tools_for_actor};
+use crate::serve::mcp_tools::{call_tool_for_actor_traced, list_tools_for_actor};
 use crate::serve::session::{LogLevel, SessionHub};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -62,10 +62,21 @@ pub fn dispatch_rpc_as(
     actor: Option<&str>,
     msg: &Value,
 ) -> RpcOutcome {
+    dispatch_rpc_as_traced(hub, session_id, actor, None, msg)
+}
+
+pub(crate) fn dispatch_rpc_as_traced(
+    hub: &SessionHub,
+    session_id: &str,
+    actor: Option<&str>,
+    traceparent: Option<&str>,
+    msg: &Value,
+) -> RpcOutcome {
     let mut notifications = Vec::new();
-    let mut outcome = dispatch_rpc_stream(hub, session_id, actor, msg, &mut |n| {
-        notifications.push(n);
-    });
+    let mut outcome =
+        dispatch_rpc_stream_traced(hub, session_id, actor, traceparent, msg, &mut |n| {
+            notifications.push(n);
+        });
     outcome.notifications = notifications;
     outcome
 }
@@ -75,6 +86,17 @@ pub fn dispatch_rpc_stream(
     hub: &SessionHub,
     session_id: &str,
     actor: Option<&str>,
+    msg: &Value,
+    emit: &mut dyn FnMut(Value),
+) -> RpcOutcome {
+    dispatch_rpc_stream_traced(hub, session_id, actor, None, msg, emit)
+}
+
+pub(crate) fn dispatch_rpc_stream_traced(
+    hub: &SessionHub,
+    session_id: &str,
+    actor: Option<&str>,
+    traceparent: Option<&str>,
     msg: &Value,
     emit: &mut dyn FnMut(Value),
 ) -> RpcOutcome {
@@ -130,15 +152,20 @@ pub fn dispatch_rpc_stream(
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let progress_tok = params.get("_meta").and_then(|m| m.get("progressToken"));
+            let meta = params.get("_meta");
+            let progress_tok = meta.and_then(|m| m.get("progressToken"));
+            let tp = traceparent.or_else(|| {
+                meta.and_then(|m| m.get("traceparent"))
+                    .and_then(Value::as_str)
+            });
             let req_key = req_id_key(id);
             let cancel_flag = hub.register_cancel(&req_key);
-            let result = call_tool_for_actor_stream(
+            let result = call_tool_for_actor_traced(
                 hub,
                 actor,
                 name,
                 &args,
-                progress_tok,
+                (progress_tok, tp),
                 Some(cancel_flag.as_ref()),
                 emit,
             );

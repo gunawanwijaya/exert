@@ -5,9 +5,9 @@ use exert::canon::{Canon, SourceDoc};
 use exert::fsa::Session;
 use exert::model::{Envelope, ExertError};
 #[cfg(feature = "otel")]
-use exert::otel::OtelHub;
+use exert::otel::{OtelHub, parse_traceparent};
 #[cfg(feature = "otel")]
-use exert::runner::run_session_traced_observed;
+use exert::runner::run_session_traced_with_parent;
 use exert::runner::{
     MAX_JOBS, RunEvent, format_active_nodes, parse_tag_limit_arg, resolve_jobs,
     run_session_observed,
@@ -843,10 +843,20 @@ fn main() -> ExitCode {
         };
 
         #[cfg(feature = "otel")]
+        let parent_trace = std::env::var("TRACEPARENT")
+            .ok()
+            .as_deref()
+            .and_then(parse_traceparent);
+        #[cfg(feature = "otel")]
         let env = match &otel_hub {
-            Some(hub) => {
-                run_session_traced_observed(sess, worker_count, &cli_limits, None, hub, obs)
-            }
+            Some(hub) => run_session_traced_with_parent(
+                sess,
+                worker_count,
+                &cli_limits,
+                None,
+                (hub, parent_trace.as_ref()),
+                obs,
+            ),
             None => run_session_observed(sess, worker_count, &cli_limits, None, obs),
         };
         #[cfg(not(feature = "otel"))]
