@@ -65,7 +65,9 @@ Every line in `.exert.jsonl` (or every `*.jsonl` file in a folder passed via `-f
 ### Quirks & Sharp Edges
 
 * **No internal blank lines:** `.exert.jsonl` rejects blank lines inside a canon (only one trailing EOF newline is allowed).
-* **Whole-token bindings only:** `$id`, `...$id`, `stdin`, and `env` do not perform shell or substring interpolation. * **Global tag-axis lock:** Declaring `"speed"` as a scalar in one file and an array in another fails closed across the merged canon. * **`DisabledPass` does not mock outputs:** Waived nodes skip execution and appear in `waived`; downstream `$id` consumers still require real data.
+* **Whole-token bindings only:** `$id`, `...$id`, `stdin`, and `env` do not perform shell or substring interpolation.
+* **Global tag-axis lock:** Declaring `"speed"` as a scalar in one file and an array in another fails closed across the merged canon.
+* **`DisabledPass` does not mock outputs:** Waived nodes skip execution and appear in `waived`; downstream `$id` consumers still require real data.
 * **`stage_total_ms` vs. `elapsed_ms`:** Parallel/continuous runs accumulate per-stage durations in `stage_total_ms`; wall-clock latency is `elapsed_ms`.
 
 ### Hard Limitations & Non-Goals

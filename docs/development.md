@@ -8,7 +8,7 @@ Maintainer guide covering repository anatomy, local prerequisites, inner-loop ve
 
 | Path | Role |
 | :--- | :--- |
-| `src/` | Single-crate Rust implementation (`canon`, `dag`, `fsa`, `model`, `rbac`, `query`, `conv`, `otel`, `ffi`, `runner`, `serve`, `main`) |
+| `src/` | Single-crate Rust implementation (`bitset`, `canon`, `dag`, `fsa`, `model`, `rbac`, `query`, `conv`, `otel`, `unsafe_ffi`, `runner`, `serve`, `main`) |
 | `web/admin/` | Zero-CDN `lmnop@0.6.1` Admin Workbench (`src/`, `tests/`, Biome + strict TypeScript check, bundled to `admin.min.html`) |
 | `schemas/` | Authoritative JSON Schema (`exert.v1.json`) and Admin OpenAPI 3.1.0 contract (`openapi.admin.json`) |
 | `tests/` | Rust unit, CLI, MCP/HTTP/auth, conversion, fuzz/load, core benchmark, and `tests/otel-parity/` (official `opentelemetry-proto` wire parity) |
@@ -75,8 +75,8 @@ ldd target/x86_64-unknown-linux-musl/release/exert
 
 ## 4. Architecture Guardrails (Enforced by `.exert.jsonl`)
 
-- **X01 Dependency & `unsafe` Quarantine:** `lite` has `<= 2` transitive runtime dependencies (`serde`, `serde_json`); `otel-core` has `0` extra runtime dependencies; `unsafe` is strictly quarantined to the WASM/C FFI boundary (`src/ffi.rs`).
-- **X02 Sans-I/O Purity:** Pure core modules (`canon`, `dag`, `fsa`, `model`, `rbac`, `query`, `conv`, `otel/proto`, `otel/ring`) must never import `std::fs`, `std::net`, `std::process`, or `std::env`.
+- **X01 Dependency & `unsafe` Quarantine:** `lite` has `<= 2` transitive runtime dependencies (`serde`, `serde_json`); `otel-core` has `0` extra runtime dependencies; `unsafe` is strictly quarantined to the WASM/C FFI boundary (`src/unsafe_ffi.rs`).
+- **X02 Sans-I/O Purity:** Pure core modules (`model`, `bitset`, `canon`, `dag`, `fsa`, `rbac`, `query`, `otel/ring`) must never import `std::fs`, `std::net`, `std::process`, or `std::env`.
 - **X03 Hard Byte Budgets:** Release CLI `<= 2,000,000 B`, `exert.wasm <= 450,000 B`, `admin.min.html <= 262,144 B`.
 - **X04 Coverage & Determinism:** `>= 90%` core lines, `>= 85%` total lines/functions, plus deterministic fuzzing and headless Chromium CDP (`0` console/page errors).
 - **X07 Clean Root:** No untracked root clutter, retired scripts, or blank lines in `.exert.jsonl`.
@@ -114,7 +114,7 @@ Releases are **draft-verified by hand** before public publication (no automated 
    git push origin vX.Y.Z
    ```
 3. Inspect the draft GitHub Release artifacts:
-   - Default bundles (`linux-x86_64`, `linux-aarch64`, `macos-aarch64`, `windows-x86_64`) containing `exert` + sibling `admin.min.html`
-   - Air-gapped static `exert-vX.Y.Z-x86_64-unknown-linux-musl-cli.tar.gz`
-   - Standalone `exert.wasm` and `SHA256SUMS.txt`
+   - Platform binaries (`exert-x86_64-unknown-linux-gnu`, `exert-aarch64-apple-darwin`, `exert-x86_64-pc-windows-msvc.exe`) + self-contained `admin.min.html`
+   - Air-gapped static CLI `exert-x86_64-unknown-linux-musl` (`--no-default-features --features cli`)
+   - Standalone `exert.wasm` and `SHA256SUMS`
 4. Verify release notes, publish the GitHub Release, and run `cargo publish --locked` when ready.

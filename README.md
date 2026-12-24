@@ -58,6 +58,21 @@ Successful execution emits one deterministic JSON envelope on `stdout`:
 | **WebAssembly (`exert.wasm`)** | Cloudflare Workers, browser Workers, Node/Go/TS hosts | Standalone `exert.wasm` (`< 450 KB`, zero host imports) | [`examples/wasm-node`](./examples/wasm-node/README.md) · [`docs/integration.md`](./docs/integration.md) |
 | **MCP Gateway & Workbench** | AI coding agents (Claude, Cursor, Codex), local visual ops | `exert serve --stdio` / `--http` + sibling `admin.min.html` | [`examples/mcp-serve`](./examples/mcp-serve/README.md) · [`docs/provisioning.md`](./docs/provisioning.md) |
 
+> **Building for unbundled targets?** Prebuilt GitHub Releases ship Linux x86_64 (`gnu` + static `musl`), macOS Apple Silicon, Windows x86_64, `exert.wasm`, and `admin.min.html`. For **Linux ARM64**, **static `musl` + `exert conv`**, **Intel macOS**, **Windows ARM64**, or **bare-metal `#![no_std]` MCU firmware**, see **[Building Custom Release Profiles and Unbundled Targets](./docs/provisioning.md#7-building-custom-release-profiles-and-unbundled-targets)**.
+
+---
+
+## Use Cases: Mainstream to Niche
+
+Full architectures, runnable JSONL patterns, and host boundary rules for all 18 use cases live in **[`docs/use-cases.md`](./docs/use-cases.md)**:
+
+| Tier | Representative Workloads | Guide Section |
+| :--- | :--- | :--- |
+| **1. Mainstream CI & Agents** | Parallel monorepo CI ladders, zero-subprocess Git hooks, two-phase release gates, multi-file env overlays, least-privilege MCP coding agents | [Tier 1 (#01–#05)](./docs/use-cases.md#tier-1-mainstream-engineering-and-ci) |
+| **2. Platform, Security & Edge** | Zero-trust MCP upstream proxy, human-in-the-loop AI rule staging, `FROM scratch` static `musl` runners, BPMN/DMN/CMMN/ASL/GHA `conv` audits, Rust `lite` & `exert.wasm` Workers | [Tier 2 (#06–#11)](./docs/use-cases.md#tier-2-platform-security-and-polyglot-runtimes) |
+| **3. Specialized Systems** | Zero-dep `otel-core` OTLP/JSON ring, living ADR + topology governance (`admin.min.html`), stateless KYB/case triage move-masking, deterministic fuzz/golden-trace harnesses | [Tier 3 (#12–#15)](./docs/use-cases.md#tier-3-specialized-systems-and-telemetry) |
+| **4. Niche & Embedded** | Turn-based game & simulation ruleset kernels, Cortex-M0+ (`thumbv6m`) `#![no_std]` telemetry rings, offline kiosk & appliance command gatekeepers | [Tier 4 (#16–#18)](./docs/use-cases.md#tier-4-niche-simulation-and-embedded-edge) |
+
 ---
 
 ## When to Use `exert` — and When to Skip It
@@ -92,8 +107,9 @@ Successful execution emits one deterministic JSON envelope on `stdout`:
 
 | Guide | Audience | What It Covers |
 | :--- | :--- | :--- |
+| **[`docs/use-cases.md`](./docs/use-cases.md)** | Evaluators & Architects | 18 mainstream-to-niche patterns (CI ladders, MCP agent firewalls, `conv` workflow audits, `lite`/WASM kernels, `otel-core` MCU rings, game rulesets) |
 | **[`docs/integration.md`](./docs/integration.md)** | Integrators | Copy-paste recipes for CLI, overlays, Rust `lite`, `exert.wasm`, MCP clients, and W3C `traceparent` / OTLP wiring |
-| **[`docs/provisioning.md`](./docs/provisioning.md)** | Operators & DevOps | Release profiles, hard limits, `exert auth` (`0600` `.exert.env`), RBAC policies, loopback security, air-gapped `musl`, troubleshooting |
+| **[`docs/provisioning.md`](./docs/provisioning.md)** | Operators & DevOps | Release profiles, hard limits, `exert auth` (`0600` `.exert.env`), RBAC policies, loopback security, air-gapped `musl`, custom target builds (`arm64`, `musl+conv`, `no_std` MCU), troubleshooting |
 | **[`docs/development.md`](./docs/development.md)** | Contributors | Repo layout, local prerequisites, verification targets, architecture guardrails, and the release checklist |
 | **[`docs/exert.md`](./docs/exert.md)** · **[`docs/web-admin.md`](./docs/web-admin.md)** · **[`docs/law-engine.md`](./docs/law-engine.md)** | Spec Readers | Normative `.exert.jsonl` schema, Admin Workbench UI spec, and engine scope boundaries |
 | **[`QUALITY.md`](./QUALITY.md)** | Auditors | Auto-synced machine proof ledger (coverage, artifact byte budgets, benchmarks, test matrix, public API index) |
@@ -102,4 +118,4 @@ Successful execution emits one deterministic JSON envelope on `stdout`:
 
 ## License
 
-Dual-licensed under [MIT](./LICENSE-MIT) or [Apache-2.0](./LICENSE-APACHE).
+Licensed under the [MIT License](./LICENSE).

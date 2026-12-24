@@ -124,7 +124,7 @@ The `wasm32-unknown-unknown` build (`--no-default-features --features ffi`) expo
 
 ## 5. MCP 2025-11-25 Clients (`--stdio` & Streamable HTTP)
 
-`exert serve` exposes built-in tools (`exert_check`, `exert_probe`, `exert_step`, `exert_query`, `exert_validate`), every active canon `tool` record, and allowlisted stdio `upstream` servers over MCP `2025-11-25`.
+`exert serve` exposes built-in tools (`exert_check`, `exert_probe`, `exert_step`, `exert_query`, `exert_dry_run`, `exert_stage_rows`), every active canon `tool` record, and allowlisted stdio `upstream` servers over MCP `2025-11-25`.
 
 ### Stdio Transport (Claude Desktop, Cursor, Codex, `agy`)
 
@@ -158,7 +158,7 @@ Include `Accept: text/event-stream` on `POST /mcp` to receive live progress and 
 ## 6. OpenTelemetry & W3C `traceparent` Correlation
 
 `exert` includes a zero-dependency OTLP/JSON emitter (`exert::otel`) that tees spans, logs, and metrics to:
-- **In-memory ring & Admin Workbench** (`/admin/sse`, `/admin/otel`)
+- **In-memory ring & Admin Workbench** (`/admin/sse`, `/admin/otel/buffer`)
 - **Local NDJSON file** via `EXERT_OTEL_FILE=/path/to/otel.ndjson`
 - **Any OTLP/HTTP JSON collector** (Grafana LGTM, Jaeger, OpenTelemetry Collector) via `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318`
 
