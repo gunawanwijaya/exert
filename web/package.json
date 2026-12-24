@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "lint": "biome check --error-on-warnings .",
+    "lint": "biome check --error-on-warnings . ../examples/crm",
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --test admin/tests/unit.test.mjs",
     "cdp": "node --test admin/tests/cdp.test.mjs",

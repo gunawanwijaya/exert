@@ -1,0 +1,33 @@
+{"$schema":"../../../schemas/exert.v1.json","kind":"meta","root":".","initial":"draft"}
+{"kind":"state","id":"draft","tags":{"stage":"open"},"desc":"Initial quote being configured by AE or AI SDR"}
+{"kind":"state","id":"legal_review","tags":{"stage":"review"},"desc":"Security and DPA compliance gate"}
+{"kind":"state","id":"deal_desk","tags":{"stage":"review"},"desc":"Finance margin and credit approval"}
+{"kind":"state","id":"closed_won","tags":{"stage":"commit"},"desc":"Booked revenue awaiting tenant provisioning"}
+{"kind":"state","id":"provisioned","tags":{"stage":"done"},"desc":"Live customer tenant provisioned"}
+{"kind":"state","id":"rollback_hold","tags":{"stage":"fault"},"desc":"Compensating hold entered when Phase-2 provisioning faults"}
+{"kind":"fact","id":"arr_usd","default":48000,"desc":"Annual recurring revenue in USD"}
+{"kind":"fact","id":"discount_pct","default":15,"desc":"Requested discount percentage (0..100)"}
+{"kind":"fact","id":"dpa_signed","default":false,"desc":"Whether the Data Processing Addendum is countersigned"}
+{"kind":"fact","id":"credit_tier","default":"A","desc":"Customer credit rating (A, B, or C)"}
+{"kind":"fact","id":"security_ok","default":true,"desc":"Security questionnaire sign-off status"}
+{"kind":"fact","id":"region","default":"US","desc":"Primary customer data residency region (US or EU)"}
+{"kind":"fact","id":"actor_role","default":"ae","desc":"Active operator persona (ae, vp_sales, or ai_sdr)"}
+{"kind":"fact","id":"sim_outage","default":false,"desc":"Fault injection switch for Phase-2 provisioning"}
+{"kind":"gate","id":"g_actor_sales","op":"check_role","args":["$actor_role","ae,vp_sales,ai_sdr"],"tags":{"tier":"sales","speed":"fast"},"desc":"Permits AE, VP Sales, or AI SDR to submit quotes"}
+{"kind":"gate","id":"g_actor_close","op":"check_role","args":["$actor_role","ae,vp_sales"],"tags":{"tier":"sales","speed":"fast"},"desc":"Blocks autonomous AI SDR from unilateral revenue close"}
+{"kind":"gate","id":"g_credit_ok","op":"check_credit","args":["$credit_tier","$arr_usd"],"tags":{"tier":"finance","speed":"fast"},"desc":"Blocks Tier-C accounts above $25,000 ARR"}
+{"kind":"gate","id":"g_margin_floor","op":"check_discount","args":["$discount_pct","20"],"tags":{"tier":"finance","speed":"fast"},"desc":"Enforces <= 20% standard discount ceiling"}
+{"kind":"gate","id":"g_fast_track_cap","op":"check_fast_track","args":["$arr_usd","$discount_pct"],"tags":{"tier":"finance","speed":"fast"},"desc":"Fast-track close allowed only when ARR <= $50,000 and discount <= 15%"}
+{"kind":"gate","id":"g_security_pass","op":"check_bool","args":["$security_ok","security_ok"],"tags":{"tier":"compliance","speed":"fast"},"desc":"Requires completed security review"}
+{"kind":"gate","id":"g_dpa_policy","op":"check_dpa","args":["$region","$dpa_signed","optional"],"tags":{"tier":"compliance","speed":"fast"},"desc":"Base policy: DPA optional outside strict regional overlays"}
+{"kind":"tool","id":"t_lock_quote","op":"lock_quote","args":["$arr_usd","$discount_pct"],"tags":{"tier":"sales","speed":"fast"},"desc":"Locks quote snapshot hash for downstream review"}
+{"kind":"tool","id":"t_book_revenue","op":"book_revenue","args":["$arr_usd","$discount_pct","$actor_role"],"tags":{"tier":"finance","speed":"ext"},"desc":"Books net ARR into revenue ledger"}
+{"kind":"tool","id":"t_provision_tenant","op":"provision_tenant","args":["$region","$sim_outage"],"tags":{"tier":"ops","speed":"ext"},"desc":"Provisions regional tenant (faults into rollback_hold on outage)"}
+{"kind":"tool","id":"t_emit_rollback","op":"emit_rollback","args":["$actor_role"],"tags":{"tier":"ops","speed":"fast"},"desc":"Records rollback audit entry before returning to draft"}
+{"kind":"edge","id":"e_submit_legal","from":"draft","on":"submit_legal","to":"legal_review","priority":10,"gates":["g_actor_sales","g_credit_ok"],"effects":["t_lock_quote"],"desc":"Submit quote for legal and security review"}
+{"kind":"edge","id":"e_fast_track","from":"draft","on":"fast_track_close","to":"closed_won","priority":20,"gates":["g_actor_close","g_fast_track_cap","g_security_pass","g_dpa_policy"],"effects":["t_lock_quote","t_book_revenue"],"desc":"Self-serve fast-track close for low-risk deals"}
+{"kind":"edge","id":"e_legal_approve","from":"legal_review","on":"approve_legal","to":"deal_desk","priority":10,"gates":["g_security_pass","g_dpa_policy"],"effects":[],"desc":"Approve compliance posture and route to Deal Desk"}
+{"kind":"edge","id":"e_close_won","from":"deal_desk","on":"close_won","to":"closed_won","priority":10,"gates":["g_actor_close","g_credit_ok","g_margin_floor","g_security_pass","g_dpa_policy"],"effects":["t_book_revenue"],"desc":"Finalize contract and book net ARR"}
+{"kind":"edge","id":"e_provision","from":"closed_won","on":"provision","to":"provisioned","priority":10,"fault_to":"rollback_hold","gates":["g_security_pass","g_dpa_policy"],"effects":["t_provision_tenant"],"desc":"Provision customer tenant with fault_to rollback guard"}
+{"kind":"edge","id":"e_reopen_draft","from":"rollback_hold","on":"reopen","to":"draft","priority":10,"gates":["g_actor_close"],"effects":["t_emit_rollback"],"desc":"Release rollback hold and reopen quote in draft"}
+{"kind":"decision","id":"adr_crm_01","title":"Two-phase Quote-to-Cash via pure exert.wasm","reason":"All transition eligibility, compliance overlays, waivers, and circuit-breakers live in .exert.jsonl while host JS executes only stateless op checks.","ts":"2026-12-24","tags":{"scope":"demo"}}

@@ -1,0 +1,2 @@
+{"kind":"fact","id":"region","override":true,"default":"EU","desc":"EU GDPR overlay defaults residency to EU"}
+{"kind":"gate","id":"g_dpa_policy","override":true,"op":"check_dpa","args":["$region","$dpa_signed","strict"],"tags":{"tier":"compliance","speed":"fast"},"desc":"EU GDPR overlay mandates signed DPA before approval or provisioning"}

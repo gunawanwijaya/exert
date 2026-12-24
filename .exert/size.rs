@@ -8,6 +8,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+const FAVICON_DATA_URI: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none'%3E%3Crect x='7.8' y='7.8' width='48.4' height='10.4' rx='5.2' stroke='%232274E0' stroke-width='4'/%3E%3Ccircle cx='13' cy='13' r='7' fill='%232274E0'/%3E%3Crect x='7.8' y='26.8' width='34.4' height='10.4' rx='5.2' stroke='%23E86A17' stroke-width='4'/%3E%3Ccircle cx='13' cy='32' r='7' fill='%23E86A17'/%3E%3Crect x='7.8' y='45.8' width='48.4' height='10.4' rx='5.2' stroke='%23009E73' stroke-width='4'/%3E%3Ccircle cx='13' cy='51' r='7' fill='%23009E73'/%3E%3C/svg%3E";
+
 pub(crate) struct TargetSpec {
     name: String,
     label: String,
@@ -58,6 +60,123 @@ pub(crate) fn gzip_size(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+fn exec_output_with_env(
+    bin: &str,
+    args: &[&str],
+    env_key: &str,
+    env_val: &Path,
+) -> Result<String, String> {
+    let out = Command::new(bin)
+        .args(args)
+        .env(env_key, env_val)
+        .output()
+        .map_err(|e| format!("failed to run {bin}: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        Err(format!(
+            "{bin} {} failed:\n{stderr}{stdout}",
+            args.join(" ")
+        ))
+    }
+}
+
+pub(crate) fn build_example_bundles(bundle_dir: &Path, failures: &mut Vec<String>) {
+    let esbuild = Path::new("web/node_modules/.bin/esbuild");
+    let Ok(node_modules) = fs::canonicalize("web/node_modules") else {
+        return;
+    };
+    if !esbuild.is_file() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir("examples") else {
+        return;
+    };
+    let mut dirs: Vec<_> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+    let esbuild_str = esbuild.to_string_lossy();
+
+    for dir in dirs {
+        let entry_js = dir.join("src/main.js");
+        let entry_css = dir.join("src/styles.css");
+        if !entry_js.is_file() || !entry_css.is_file() {
+            continue;
+        }
+        let Some(name) = dir.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let js_arg = entry_js.to_string_lossy().into_owned();
+        let css_arg = entry_css.to_string_lossy().into_owned();
+        let Ok(js) = exec_output_with_env(
+            &esbuild_str,
+            &[
+                &js_arg,
+                "--bundle",
+                "--minify",
+                "--format=esm",
+                "--target=esnext",
+            ],
+            "NODE_PATH",
+            &node_modules,
+        ) else {
+            failures.push(format!("[X03] esbuild failed while bundling {js_arg}"));
+            continue;
+        };
+        let Ok(css) = exec_output_with_env(
+            &esbuild_str,
+            &[&css_arg, "--bundle", "--minify"],
+            "NODE_PATH",
+            &node_modules,
+        ) else {
+            failures.push(format!("[X03] esbuild failed while bundling {css_arg}"));
+            continue;
+        };
+        let out_dir = bundle_dir.join("examples").join(name);
+        if let Err(e) = fs::create_dir_all(&out_dir) {
+            failures.push(format!("[X03] mkdir {}: {e}", out_dir.display()));
+            continue;
+        }
+        let title = match name {
+            "crm" => String::from("Exert · CRM Deal-Desk"),
+            "blackjack" => String::from("Exert · Blackjack"),
+            _ => format!("Exert · {name}"),
+        };
+        let html = format!(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"icon\" type=\"image/svg+xml\" href=\"{FAVICON_DATA_URI}\"><title>{title}</title><style>{css}</style></head><body><div id=\"app\"></div><script type=\"module\">{js}</script></body></html>\n"
+        );
+        if let Err(e) = fs::write(out_dir.join("index.html"), html) {
+            failures.push(format!("[X03] write examples/{name}/index.html: {e}"));
+            continue;
+        }
+        let rules_src = dir.join("rules");
+        if rules_src.is_dir() {
+            let rules_dst = out_dir.join("rules");
+            let _ = fs::create_dir_all(&rules_dst);
+            if let Ok(rule_entries) = fs::read_dir(&rules_src) {
+                for entry in rule_entries.flatten() {
+                    let p = entry.path();
+                    if p.is_file() {
+                        if let Some(fname) = p.file_name() {
+                            if let Err(e) = fs::copy(&p, rules_dst.join(fname)) {
+                                failures.push(format!(
+                                    "[X03] copy examples/{name}/rules/{}: {e}",
+                                    fname.to_string_lossy()
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn build_ui_bundle(
     bundle_dir: &Path,
     rows: &mut Vec<String>,
@@ -99,7 +218,7 @@ pub(crate) fn build_ui_bundle(
     };
 
     let html = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>exert workbench</title><style>{css}</style></head><body><div id=\"app\"></div><script type=\"module\">{js}</script></body></html>\n"
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"icon\" type=\"image/svg+xml\" href=\"{FAVICON_DATA_URI}\"><title>exert workbench</title><style>{css}</style></head><body><div id=\"app\"></div><script type=\"module\">{js}</script></body></html>\n"
     );
     let ui_path = bundle_dir.join("admin.min.html");
     if let Err(e) = fs::write(&ui_path, html) {
@@ -119,6 +238,7 @@ pub(crate) fn build_ui_bundle(
             "[X03] admin.min.html ({raw} B) exceeds budget ({DEFAULT_ADMIN_BUDGET} B)"
         ));
     }
+    build_example_bundles(bundle_dir, failures);
 }
 
 pub(crate) fn cmd_size(args: &[String]) -> Result<(), String> {

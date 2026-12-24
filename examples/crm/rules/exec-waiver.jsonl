@@ -1,0 +1,1 @@
+{"kind":"gate","id":"g_margin_floor","override":true,"enabled":false,"on_disabled":"pass","op":"check_discount","args":["$discount_pct","20"],"tags":{"tier":"finance","speed":"fast"},"desc":"VP Sales waiver: disables g_margin_floor with on_disabled=pass (recorded in data.waived)"}

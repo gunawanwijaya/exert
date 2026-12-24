@@ -9,8 +9,20 @@
     "noEmit": true,
     "types": [],
     "lib": ["ESNext", "DOM", "DOM.Iterable"],
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "paths": {
+      "lmnop": ["./node_modules/lmnop/src/lmnop.d.ts"],
+      "lmnop/lmn": ["./node_modules/lmnop/src/lmn/lmn.d.ts"],
+      "lmnop/lmn/*": ["./node_modules/lmnop/src/lmn/*.d.ts"],
+      "lmnop/op": ["./node_modules/lmnop/src/op/op.d.ts"],
+      "lmnop/op/*": ["./node_modules/lmnop/src/op/*.d.ts"],
+      "lmnop/layar": ["./node_modules/lmnop/src/layar/layar.d.ts"],
+      "lmnop/layar/*": ["./node_modules/lmnop/src/layar/*.d.ts"],
+      "lmnop/davis": ["./node_modules/lmnop/src/davis/davis.d.ts"],
+      "lmnop/davis/da/*": ["./node_modules/lmnop/src/davis/da/*.d.ts"],
+      "lmnop/davis/vis/*": ["./node_modules/lmnop/src/davis/vis/*.d.ts"]
+    }
   },
-  "include": ["./admin/src/**/*.js"],
+  "include": ["./admin/src/**/*.js", "../examples/*/src/**/*.js"],
   "exclude": ["node_modules", "./admin/tests/**"]
 }
