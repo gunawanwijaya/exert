@@ -94,23 +94,36 @@ pub(crate) fn build_example_bundles(bundle_dir: &Path, failures: &mut Vec<String
     let Ok(entries) = fs::read_dir("examples") else {
         return;
     };
-    let mut dirs: Vec<_> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
+    let mut dirs = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_dir() {
+            continue;
+        }
+        if p.join("src/main.js").is_file() && p.join("src/styles.css").is_file() {
+            dirs.push(p);
+        } else if let Ok(sub_entries) = fs::read_dir(&p) {
+            for sub in sub_entries.flatten() {
+                let sp = sub.path();
+                if sp.is_dir()
+                    && sp.join("src/main.js").is_file()
+                    && sp.join("src/styles.css").is_file()
+                {
+                    dirs.push(sp);
+                }
+            }
+        }
+    }
     dirs.sort();
     let esbuild_str = esbuild.to_string_lossy();
 
     for dir in dirs {
         let entry_js = dir.join("src/main.js");
         let entry_css = dir.join("src/styles.css");
-        if !entry_js.is_file() || !entry_css.is_file() {
-            continue;
-        }
-        let Some(name) = dir.file_name().and_then(|s| s.to_str()) else {
+        let Ok(rel) = dir.strip_prefix("examples") else {
             continue;
         };
+        let name = rel.to_string_lossy().replace('\\', "/");
         let js_arg = entry_js.to_string_lossy().into_owned();
         let css_arg = entry_css.to_string_lossy().into_owned();
         let Ok(js) = exec_output_with_env(
@@ -137,14 +150,15 @@ pub(crate) fn build_example_bundles(bundle_dir: &Path, failures: &mut Vec<String
             failures.push(format!("[X03] esbuild failed while bundling {css_arg}"));
             continue;
         };
-        let out_dir = bundle_dir.join("examples").join(name);
+        let out_dir = bundle_dir.join("examples").join(rel);
         if let Err(e) = fs::create_dir_all(&out_dir) {
             failures.push(format!("[X03] mkdir {}: {e}", out_dir.display()));
             continue;
         }
-        let title = match name {
+        let title = match name.as_str() {
             "crm" => String::from("Exert · CRM Deal-Desk"),
-            "blackjack" => String::from("Exert · Blackjack"),
+            "std52/blackjack" | "blackjack" => String::from("Exert · Blackjack"),
+            "std52/rummy" | "rummy" => String::from("Exert · Rummy"),
             _ => format!("Exert · {name}"),
         };
         let html = format!(
@@ -153,6 +167,29 @@ pub(crate) fn build_example_bundles(bundle_dir: &Path, failures: &mut Vec<String
         if let Err(e) = fs::write(out_dir.join("index.html"), html) {
             failures.push(format!("[X03] write examples/{name}/index.html: {e}"));
             continue;
+        }
+        let entry_worker = dir.join("src/worker.js");
+        if entry_worker.is_file() {
+            let worker_arg = entry_worker.to_string_lossy().into_owned();
+            let Ok(worker_js) = exec_output_with_env(
+                &esbuild_str,
+                &[
+                    &worker_arg,
+                    "--bundle",
+                    "--minify",
+                    "--format=esm",
+                    "--target=esnext",
+                ],
+                "NODE_PATH",
+                &node_modules,
+            ) else {
+                failures.push(format!("[X03] esbuild failed while bundling {worker_arg}"));
+                continue;
+            };
+            if let Err(e) = fs::write(out_dir.join("dealer.worker.js"), worker_js) {
+                failures.push(format!("[X03] write examples/{name}/dealer.worker.js: {e}"));
+                continue;
+            }
         }
         let rules_src = dir.join("rules");
         if rules_src.is_dir() {

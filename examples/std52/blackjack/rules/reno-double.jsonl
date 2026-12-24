@@ -1,0 +1,1 @@
+{"kind":"gate","id":"g_can_double","override":true,"op":"check_double","args":["$player_cards_len","$player_total","$player_soft","hard_9_11"],"tags":{"scope":"player"},"desc":"Reno Double overlay: Double Down restricted to hard 9, 10, or 11"}

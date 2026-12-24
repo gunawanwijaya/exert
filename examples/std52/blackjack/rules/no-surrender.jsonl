@@ -1,0 +1,1 @@
+{"kind":"gate","id":"g_can_surrender","override":true,"enabled":false,"on_disabled":"reject","op":"check_surrender","args":["$player_cards_len","$hands_count"],"tags":{"scope":"player"},"desc":"No-Surrender house rule: Disables Late Surrender (E_NODE_DISABLED)"}

@@ -39,7 +39,7 @@ purge: $(TOOL)
 	@$(TOOL) purge
 
 UI_BUNDLE := target/.cache/exert/bundle/admin.min.html
-UI_SRCS   := $(wildcard web/admin/*.html web/admin/src/*.css web/admin/src/*.js web/admin/src/panes/*.js examples/*/src/*.css examples/*/src/*.js examples/*/rules/*.jsonl)
+UI_SRCS   := $(wildcard web/admin/*.html web/admin/src/*.css web/admin/src/*.js web/admin/src/panes/*.js examples/*/src/* examples/*/kit/* examples/*/*/src/* examples/*/*/rules/*.css examples/*/src/*.js examples/*/rules/*.jsonl)
 
 $(UI_BUNDLE): $(UI_SRCS) $(TOOL)
 	@$(TOOL) ui | $(JQ)

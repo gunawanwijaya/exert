@@ -1,0 +1,1 @@
+{"kind":"gate","id":"g_dealer_must_hit","override":true,"op":"check_dealer_hit","args":["$dealer_total","$dealer_soft","H17"],"tags":{"scope":"dealer"},"desc":"Downtown H17 overlay: Dealer hits Soft 17 (A+6)"}

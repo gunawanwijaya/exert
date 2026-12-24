@@ -1,0 +1,1 @@
+{"kind":"fact","id":"g_dealer_must_hit","override":true,"default":"always_stand","desc":"Intentional cross-kind clash (gate -> fact) rejected by E_OVERLAY_KIND"}

@@ -1,0 +1,1 @@
+{"kind":"gate","id":"g_peek_enabled","override":true,"enabled":false,"on_disabled":"reject","op":"check_const_true","args":["us_peek"],"tags":{"scope":"house"},"desc":"European No-Hole-Card overlay: Disables US natural peek & insurance"}

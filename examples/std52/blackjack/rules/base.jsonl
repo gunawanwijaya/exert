@@ -1,0 +1,71 @@
+{"$schema":"../../../schemas/exert.v1.json","kind":"meta","root":".","initial":"betting"}
+{"kind":"state","id":"betting","tags":{"phase":"wager"},"desc":"Select chip wager ($10-$500) before committing deck SHA-256 and dealing"}
+{"kind":"state","id":"peek","tags":{"phase":"dealer"},"desc":"Worker-side priority router for Insurance, US Natural Peek, or Player Turn"}
+{"kind":"state","id":"insurance_offer","tags":{"phase":"player"},"desc":"Dealer shows Ace under US peek; decide Insurance without hole-card leakage"}
+{"kind":"state","id":"player_turn","tags":{"phase":"player"},"desc":"Active hand decision masked live by OP_PROBE"}
+{"kind":"state","id":"turn_check","tags":{"phase":"player"},"desc":"Routes to next hit, split hand 2, or dealer hole reveal"}
+{"kind":"state","id":"dealer_turn","tags":{"phase":"dealer"},"desc":"Hole card revealed; dealer draws per S17/H17 rule then settles"}
+{"kind":"state","id":"settled","tags":{"phase":"done"},"desc":"Payouts credited in integer cents and seed/deck revealed for SHA-256 proof"}
+{"kind":"fact","id":"bet_cents","default":2500,"desc":"Active hand wager in integer cents ($10-$500)"}
+{"kind":"fact","id":"bankroll_cents","default":100000,"desc":"Player bankroll in integer cents"}
+{"kind":"fact","id":"commit_sha256","default":"","desc":"Pre-deal SHA-256(seed:deck) commitment published before any card is dealt"}
+{"kind":"fact","id":"player_total","default":0,"desc":"Best score of active player hand"}
+{"kind":"fact","id":"player_soft","default":false,"desc":"Whether active player hand counts an Ace as 11"}
+{"kind":"fact","id":"player_cards_len","default":0,"desc":"Card count in active player hand"}
+{"kind":"fact","id":"player_can_split_pair","default":false,"desc":"True when initial 2 cards share blackjack rank value and not yet split"}
+{"kind":"fact","id":"hands_count","default":1,"desc":"Number of player hands (1 or 2 after split)"}
+{"kind":"fact","id":"has_next_hand","default":false,"desc":"True when a split second hand still awaits action"}
+{"kind":"fact","id":"active_hand_stood","default":false,"desc":"True when active hand has stood or doubled"}
+{"kind":"fact","id":"player_natural","default":false,"desc":"True on unsplit 2-card 21"}
+{"kind":"fact","id":"any_live_player_hand","default":true,"desc":"True if at least one player hand is <= 21"}
+{"kind":"fact","id":"dealer_up_ace","default":false,"desc":"True when dealer public upcard is Ace"}
+{"kind":"fact","id":"insurance_decided","default":false,"desc":"True once player bought or declined insurance for this round"}
+{"kind":"fact","id":"dealer_total","default":0,"desc":"Dealer public total (0 until hole card is revealed)"}
+{"kind":"fact","id":"dealer_soft","default":false,"desc":"Whether dealer revealed hand counts an Ace as 11"}
+{"kind":"gate","id":"g_valid_bet","op":"check_bet_bounds","args":["$bet_cents","1000","50000"],"tags":{"scope":"wager"},"desc":"Wager must be between $10.00 (1000c) and $500.00 (50000c)"}
+{"kind":"gate","id":"g_has_bankroll","op":"check_bankroll","args":["$bankroll_cents","$bet_cents"],"tags":{"scope":"wager"},"desc":"Requires bankroll >= wager in integer cents"}
+{"kind":"gate","id":"g_can_afford_insurance","op":"check_insurance_funds","args":["$bankroll_cents","$bet_cents"],"tags":{"scope":"wager"},"desc":"Requires bankroll >= bet/2 for 2:1 Insurance side bet"}
+{"kind":"gate","id":"g_peek_enabled","op":"check_const_true","args":["us_peek"],"tags":{"scope":"house"},"desc":"US Hole-Card Peek active (disabled by Euro No-Hole-Card overlay)"}
+{"kind":"gate","id":"g_dealer_up_ace","op":"check_flag","args":["$dealer_up_ace","dealer_up_ace"],"tags":{"scope":"house"},"desc":"Dealer upcard is Ace"}
+{"kind":"gate","id":"g_insurance_undecided","op":"check_not_flag","args":["$insurance_decided","insurance_decided"],"tags":{"scope":"house"},"desc":"Insurance has not been decided yet"}
+{"kind":"gate","id":"g_any_natural","op":"check_any_natural","args":["$player_natural"],"tags":{"scope":"house"},"desc":"Worker-private check: player natural OR hidden dealer natural 21"}
+{"kind":"gate","id":"g_player_natural","op":"check_flag","args":["$player_natural","player_natural"],"tags":{"scope":"player"},"desc":"Player holds an unsplit 2-card 21"}
+{"kind":"gate","id":"g_hand_live","op":"check_hand_live","args":["$player_total","$active_hand_stood"],"tags":{"scope":"player"},"desc":"Active hand is < 21 and has not stood or doubled"}
+{"kind":"gate","id":"g_has_next_hand","op":"check_flag","args":["$has_next_hand","has_next_hand"],"tags":{"scope":"player"},"desc":"A second split hand awaits play"}
+{"kind":"gate","id":"g_can_double","op":"check_double","args":["$player_cards_len","$player_total","$player_soft","any"],"tags":{"scope":"player"},"desc":"Vegas Strip: Double Down allowed on any initial 2-card hand"}
+{"kind":"gate","id":"g_can_split","op":"check_split","args":["$player_can_split_pair","$hands_count"],"tags":{"scope":"player"},"desc":"Split allowed on equal-value initial pair (max 2 hands)"}
+{"kind":"gate","id":"g_can_surrender","op":"check_surrender","args":["$player_cards_len","$hands_count"],"tags":{"scope":"player"},"desc":"Late Surrender allowed on initial unsplit 2-card hand (refunds 50%)"}
+{"kind":"gate","id":"g_has_live_player_hand","op":"check_flag","args":["$any_live_player_hand","any_live_player_hand"],"tags":{"scope":"dealer"},"desc":"Dealer draws only if at least one player hand has not busted"}
+{"kind":"gate","id":"g_dealer_must_hit","op":"check_dealer_hit","args":["$dealer_total","$dealer_soft","S17"],"tags":{"scope":"dealer"},"desc":"Vegas Strip S17: Dealer stands on all 17s (hits <= 16)"}
+{"kind":"tool","id":"t_commit_and_deal","op":"commit_and_deal","args":["$bet_cents","$commit_sha256"],"tags":{"scope":"dealer"},"desc":"Deducts wager and deals 2 player cards + 1 public upcard + 1 private hole card"}
+{"kind":"tool","id":"t_take_insurance","op":"take_insurance","args":["$bet_cents"],"tags":{"scope":"wager"},"desc":"Deducts bet/2 insurance side wager and marks insurance_decided=true"}
+{"kind":"tool","id":"t_decline_insurance","op":"decline_insurance","args":[],"tags":{"scope":"wager"},"desc":"Declines insurance and marks insurance_decided=true"}
+{"kind":"tool","id":"t_player_hit","op":"player_hit","args":[],"tags":{"scope":"player"},"desc":"Draws 1 card from committed deck into active player hand"}
+{"kind":"tool","id":"t_player_stand","op":"player_stand","args":[],"tags":{"scope":"player"},"desc":"Marks active player hand stood"}
+{"kind":"tool","id":"t_player_double","op":"player_double","args":[],"tags":{"scope":"player"},"desc":"Doubles active hand wager, draws 1 card, and stands"}
+{"kind":"tool","id":"t_player_split","op":"player_split","args":[],"tags":{"scope":"player"},"desc":"Splits pair into 2 equal-wager hands and draws 1 card to each"}
+{"kind":"tool","id":"t_player_surrender","op":"player_surrender","args":[],"tags":{"scope":"player"},"desc":"Forfeits hand, refunds 50% wager, and reveals SHA-256 proof"}
+{"kind":"tool","id":"t_advance_hand","op":"advance_hand","args":[],"tags":{"scope":"player"},"desc":"Switches active focus to split hand 2"}
+{"kind":"tool","id":"t_reveal_hole","op":"reveal_hole","args":[],"tags":{"scope":"dealer"},"desc":"Reveals dealer private hole card for dealer_turn"}
+{"kind":"tool","id":"t_dealer_draw","op":"dealer_draw","args":[],"tags":{"scope":"dealer"},"desc":"Dealer draws 1 card from committed deck"}
+{"kind":"tool","id":"t_settle_round","op":"settle_round","args":[],"tags":{"scope":"dealer"},"desc":"Settles all hands & insurance in integer cents and reveals SHA-256 proof"}
+{"kind":"tool","id":"t_reset_round","op":"reset_round","args":[],"tags":{"scope":"wager"},"desc":"Clears table cards and returns to betting"}
+{"kind":"edge","id":"e_deal","from":"betting","on":"deal","to":"peek","priority":10,"gates":["g_valid_bet","g_has_bankroll"],"effects":["t_commit_and_deal"],"desc":"Lock wager and deal from pre-committed SHA-256 deck"}
+{"kind":"edge","id":"e_offer_insurance","from":"peek","on":"resolve_peek","to":"insurance_offer","priority":40,"gates":["g_peek_enabled","g_dealer_up_ace","g_insurance_undecided","g_can_afford_insurance"],"effects":[],"desc":"Offer 2:1 Insurance when Dealer shows Ace under US peek"}
+{"kind":"edge","id":"e_peek_natural","from":"peek","on":"resolve_peek","to":"settled","priority":30,"gates":["g_peek_enabled","g_any_natural"],"effects":["t_reveal_hole","t_settle_round"],"desc":"Immediate natural 21 resolution under US peek"}
+{"kind":"edge","id":"e_enho_player_bj","from":"peek","on":"resolve_peek","to":"dealer_turn","priority":20,"gates":["g_player_natural"],"effects":["t_reveal_hole"],"desc":"Under ENHC, natural 21 proceeds directly to dealer reveal"}
+{"kind":"edge","id":"e_start_player","from":"peek","on":"resolve_peek","to":"player_turn","priority":10,"gates":[],"effects":[],"desc":"Proceed to player decision"}
+{"kind":"edge","id":"e_buy_insurance","from":"insurance_offer","on":"buy_insurance","to":"peek","priority":20,"gates":["g_can_afford_insurance"],"effects":["t_take_insurance"],"desc":"Take 2:1 Insurance side bet (half wager) then resolve peek"}
+{"kind":"edge","id":"e_decline_insurance","from":"insurance_offer","on":"decline_insurance","to":"peek","priority":10,"gates":[],"effects":["t_decline_insurance"],"desc":"Decline Insurance then resolve peek"}
+{"kind":"edge","id":"e_hit","from":"player_turn","on":"hit","to":"turn_check","priority":50,"gates":["g_hand_live"],"effects":["t_player_hit"],"desc":"Draw one card"}
+{"kind":"edge","id":"e_stand","from":"player_turn","on":"stand","to":"turn_check","priority":40,"gates":[],"effects":["t_player_stand"],"desc":"Stand on current total"}
+{"kind":"edge","id":"e_double","from":"player_turn","on":"double","to":"turn_check","priority":30,"gates":["g_can_double","g_has_bankroll"],"effects":["t_player_double"],"desc":"Double wager, take exactly one card, and stand"}
+{"kind":"edge","id":"e_split","from":"player_turn","on":"split","to":"player_turn","priority":20,"gates":["g_can_split","g_has_bankroll"],"effects":["t_player_split"],"desc":"Split equal-value pair into two hands"}
+{"kind":"edge","id":"e_surrender","from":"player_turn","on":"surrender","to":"turn_check","priority":10,"gates":["g_can_surrender"],"effects":["t_player_surrender"],"desc":"Late Surrender: forfeit hand, recover 50% of wager, and advance table"}
+{"kind":"edge","id":"e_turn_continue","from":"turn_check","on":"resolve_turn","to":"player_turn","priority":30,"gates":["g_hand_live"],"effects":[],"desc":"Hand still < 21 and open; continue player turn"}
+{"kind":"edge","id":"e_turn_next_hand","from":"turn_check","on":"resolve_turn","to":"player_turn","priority":20,"gates":["g_has_next_hand"],"effects":["t_advance_hand"],"desc":"Advance focus to split hand 2"}
+{"kind":"edge","id":"e_turn_to_dealer","from":"turn_check","on":"resolve_turn","to":"dealer_turn","priority":10,"gates":[],"effects":["t_reveal_hole"],"desc":"All player hands complete; reveal dealer hole card"}
+{"kind":"edge","id":"e_dealer_draw","from":"dealer_turn","on":"dealer_step","to":"dealer_turn","priority":20,"gates":["g_has_live_player_hand","g_dealer_must_hit"],"effects":["t_dealer_draw"],"desc":"Dealer draws another card per S17/H17 house rule"}
+{"kind":"edge","id":"e_dealer_settle","from":"dealer_turn","on":"dealer_step","to":"settled","priority":10,"gates":[],"effects":["t_settle_round"],"desc":"Dealer stands (or player busted); settle payouts and reveal SHA-256 proof"}
+{"kind":"edge","id":"e_new_hand","from":"settled","on":"new_hand","to":"betting","priority":10,"gates":[],"effects":["t_reset_round"],"desc":"Clear table for next hand"}
+{"kind":"decision","id":"adr_bj_01","title":"Worker-Isolated Information-Set FoW & Per-Hand SHA-256 Commit-Reveal","reason":"exert.wasm executes inside dealer.worker.js so UI and Basic-Strategy Bot never see unrevealed deck or hole cards while every house-rule variation swaps cleanly via .jsonl overlays.","ts":"2026-12-24","tags":{"scope":"demo"}}
