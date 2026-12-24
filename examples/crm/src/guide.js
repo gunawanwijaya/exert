@@ -149,6 +149,7 @@ export function loadPersistedState() {
       coachOpen: Boolean(parsed.coachOpen),
       graphLayer:
         parsed.graphLayer === "all" ? /** @type {"all"} */ ("all") : /** @type {"fsa"} */ ("fsa"),
+      graphDir: parsed.graphDir === "LR" ? /** @type {"LR"} */ ("LR") : /** @type {"TB"} */ ("TB"),
       inspectorTab:
         parsed.inspectorTab === "canon" || parsed.inspectorTab === "ledger"
           ? /** @type {"canon" | "ledger"} */ (parsed.inspectorTab)
@@ -379,13 +380,13 @@ export function resolveTechSpec(specId, ctx) {
         wiring: `state:${id} -> OP_PROBE({ state: "${id}" }) / OP_STEP`,
         rules: locateRules([id]),
         limits: disabled
-          ? "Currently disabled (enabled=false) -> triggers E_STATE_DISABLED."
+          ? "State disabled (enabled=false) -> blocks transitions with E_STATE_DISABLED."
           : outgoing.length === 0
             ? "Terminal state (no outgoing edges)."
-            : `Entered via: ${incoming.join(", ") || "initial state"}.`,
+            : "Active state; entering still requires all Phase-1 gates on the incoming edge.",
         allows: disabled
-          ? "Disable + Quarter Freeze overlay to re-enable transitions."
-          : `Outgoing events: ${outgoing.join(", ") || "none (reset to replay)"}.`,
+          ? "Disable + Quarter Freeze overlay to re-enable."
+          : `In: ${incoming.join(", ") || "initial"} · Out: ${outgoing.join(", ") || "none"}`,
       };
     }
     if (kind === "gate") {

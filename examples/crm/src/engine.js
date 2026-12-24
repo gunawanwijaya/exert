@@ -262,17 +262,33 @@ export async function loadExertWasm(source) {
 }
 
 /**
- * Wrap a raw exert.wasm WebAssembly.Instance into a traced ABI v2 coroutine client.
- * @param {WebAssembly.Instance} instance
- * @param {(entry: {
+ * @typedef {{
+ *   id: string,
+ *   op: string,
+ *   ok: boolean,
+ *   durationMs: number,
+ *   input: unknown,
+ *   output: unknown,
+ * }} TraceResume
+ *
+ * @typedef {{
  *   seq: number,
  *   opcode: number,
  *   opName: string,
  *   summary: string,
+ *   ok: boolean,
  *   input: unknown,
  *   output: unknown,
  *   durationMs: number,
- * }) => void} [onTrace]
+ *   resumes: TraceResume[],
+ * }} TraceEntry
+ */
+
+/**
+ * Wrap a raw exert.wasm WebAssembly.Instance into a traced ABI v2 coroutine client.
+ * Groups each coroutine loop (initial opcode + nested OP_RESUME hops) into one TraceEntry.
+ * @param {WebAssembly.Instance} instance
+ * @param {(entry: TraceEntry) => void} [onTrace]
  */
 export function createExertClient(instance, onTrace) {
   const exportsObj = /** @type {{
@@ -289,10 +305,8 @@ export function createExertClient(instance, onTrace) {
   /**
    * @param {number} opcode
    * @param {string} textInput
-   * @param {string} [summary]
-   * @param {unknown} [traceInput]
    */
-  function callRaw(opcode, textInput, summary = "", traceInput = undefined) {
+  function callWasm(opcode, textInput) {
     const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
     const raw = encoder.encode(textInput);
     const inPtr = raw.length > 0 ? exportsObj.alloc(raw.length) : 0;
@@ -310,24 +324,50 @@ export function createExertClient(instance, onTrace) {
 
     const output = JSON.parse(decoder.decode(outBytes));
     const t1 = typeof performance !== "undefined" ? performance.now() : Date.now();
+    return { output, durationMs: t1 - t0 };
+  }
 
-    if (onTrace) {
-      seq += 1;
-      onTrace({
-        seq,
-        opcode,
-        opName: OP_NAMES[/** @type {keyof typeof OP_NAMES} */ (opcode)] ?? `OP_${opcode}`,
-        summary,
-        input:
-          traceInput !== undefined
-            ? traceInput
-            : textInput.length > 240
-              ? `${textInput.slice(0, 240)}...`
-              : textInput,
-        output,
-        durationMs: Number((t1 - t0).toFixed(3)),
-      });
-    }
+  /**
+   * @param {number} opcode
+   * @param {string} summary
+   * @param {unknown} input
+   * @param {unknown} output
+   * @param {number} durationMs
+   * @param {TraceResume[]} resumes
+   */
+  function emitTrace(opcode, summary, input, output, durationMs, resumes) {
+    if (!onTrace) return;
+    seq += 1;
+    const outObj = /** @type {Record<string, any>} */ (output ?? {});
+    const ok = !Array.isArray(outObj.errors) && !outObj.data?.faulted;
+    onTrace({
+      seq,
+      opcode,
+      opName: OP_NAMES[/** @type {keyof typeof OP_NAMES} */ (opcode)] ?? `OP_${opcode}`,
+      summary,
+      ok,
+      input,
+      output,
+      durationMs: Number(durationMs.toFixed(3)),
+      resumes,
+    });
+  }
+
+  /**
+   * @param {number} opcode
+   * @param {string} textInput
+   * @param {string} summary
+   * @param {unknown} [traceInput]
+   */
+  function callSimple(opcode, textInput, summary, traceInput = undefined) {
+    const { output, durationMs } = callWasm(opcode, textInput);
+    const shownInput =
+      traceInput !== undefined
+        ? traceInput
+        : textInput.length > 240
+          ? `${textInput.slice(0, 240)}...`
+          : textInput;
+    emitTrace(opcode, summary, shownInput, output, durationMs, []);
     return output;
   }
 
@@ -339,31 +379,48 @@ export function createExertClient(instance, onTrace) {
    * @param {string} summary
    */
   function drive(opcode, req, handleOp, summary) {
-    let out = callRaw(opcode, JSON.stringify(req), summary, req);
+    const first = callWasm(opcode, JSON.stringify(req));
+    let out = first.output;
+    let totalMs = first.durationMs;
+    /** @type {TraceResume[]} */
+    const resumes = [];
     let guard = 0;
+
     while (guard < 64) {
       guard += 1;
       const callReq = out?.call ?? out?.Call?.call ?? out?.data?.call;
       if (!callReq) break;
       const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
       const envelope = handleOp(callReq);
-      const elapsedMs = Math.max(
-        0,
-        Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0),
-      );
-      const resumeReq = { id: callReq.id, envelope, elapsed_ms: elapsedMs };
-      out = callRaw(OP_RESUME, JSON.stringify(resumeReq), `resume ${callReq.id}`, resumeReq);
+      const opMs = (typeof performance !== "undefined" ? performance.now() : Date.now()) - t0;
+      const resumeReq = { id: callReq.id, envelope, elapsed_ms: Math.max(0, Math.round(opMs)) };
+      const hop = callWasm(OP_RESUME, JSON.stringify(resumeReq));
+      totalMs += opMs + hop.durationMs;
+      const handler = callReq.handler ?? {};
+      const opName = String(handler.op ?? handler.Op?.op ?? "op");
+      resumes.push({
+        id: String(callReq.id ?? ""),
+        op: opName,
+        ok: !Array.isArray(envelope.errors),
+        durationMs: Number((opMs + hop.durationMs).toFixed(3)),
+        input: handler.args ?? handler.Op?.args ?? [],
+        output: envelope,
+      });
+      out = hop.output;
     }
-    return out?.result ?? out?.Done?.result ?? out;
+
+    const finalOut = out?.result ?? out?.Done?.result ?? out;
+    emitTrace(opcode, summary, req, finalOut, totalMs, resumes);
+    return finalOut;
   }
 
   return {
-    abiVersion: () => callRaw(OP_ABI_VERSION, "", "query ABI"),
-    clear: () => callRaw(OP_CLEAR, "", "clear state"),
+    abiVersion: () => callSimple(OP_ABI_VERSION, "", "query ABI"),
+    clear: () => callSimple(OP_CLEAR, "", "clear state"),
     /** @param {string} jsonl */
     load: (jsonl) =>
-      callRaw(OP_LOAD, jsonl, `load ${jsonl.split("\n").filter(Boolean).length} rows`),
-    validate: () => callRaw(OP_VALIDATE, "", "static DAG/FSA validate"),
+      callSimple(OP_LOAD, jsonl, `load ${jsonl.split("\n").filter(Boolean).length} rows`),
+    validate: () => callSimple(OP_VALIDATE, "", "static DAG/FSA validate"),
     /** @param {Record<string, unknown>} req @param {(c: Record<string, any>) => Record<string, unknown>} handleOp */
     check: (req, handleOp) => {
       const filters = Array.isArray(req.filters) ? req.filters.map(String) : [];

@@ -23,6 +23,7 @@ import {
   resolveTechSpec,
   savePersistedState,
 } from "./guide.js";
+import { highlightJson } from "./highlight.js";
 
 function brandMark() {
   return lmn(
@@ -68,8 +69,10 @@ function brandMark() {
  * @param {string} currentState
  * @param {ReturnType<typeof normalizeProbe>} probeEdges
  * @param {"fsa" | "all"} layerMode
+ * @param {"TB" | "LR"} direction
+ * @param {string | null} inspectedKey
  */
-function buildCrmLayout(meta, currentState, probeEdges, layerMode) {
+function buildCrmLayout(meta, currentState, probeEdges, layerMode, direction, inspectedKey) {
   /** @type {import("lmnop/davis/da/topology").TopologyNodeInput[]} */
   const nodes = [];
   /** @type {import("lmnop/davis/da/topology").TopologyEdgeInput[]} */
@@ -89,7 +92,9 @@ function buildCrmLayout(meta, currentState, probeEdges, layerMode) {
       label: id,
       width,
       height: 44,
-      class: ["crm-gnode", `kind-${kind}`, extraCls].filter(Boolean).join(" "),
+      class: ["crm-gnode", `kind-${kind}`, extraCls, inspectedKey === key ? "is-inspected" : ""]
+        .filter(Boolean)
+        .join(" "),
       attrs: { "data-kind": kind, "data-sub": sub, "data-node-id": id },
     });
     return key;
@@ -135,12 +140,21 @@ function buildCrmLayout(meta, currentState, probeEdges, layerMode) {
         : "is-blocked"
       : "";
 
+    const prefix =
+      edgeStatus === "is-blocked"
+        ? "✕ "
+        : edgeStatus === "is-waived"
+          ? "⚠ "
+          : edgeStatus === "is-passable"
+            ? "✓ "
+            : "";
+
     if (layerMode === "fsa") {
       edges.push({
         id: `${fromKey}|${eid}|${toKey}`,
         from: fromKey,
         to: toKey,
-        label: String(rec.on),
+        label: `${prefix}${String(rec.on)}`,
         arrow: "forward",
         class: ["crm-gedge", edgeStatus].filter(Boolean).join(" "),
       });
@@ -150,7 +164,7 @@ function buildCrmLayout(meta, currentState, probeEdges, layerMode) {
           id: `${fromKey}|fault_${eid}|${faultKey}`,
           from: fromKey,
           to: faultKey,
-          label: "fault_to",
+          label: "⚡ fault_to",
           arrow: "forward",
           class: "crm-gedge is-fault",
         });
@@ -181,7 +195,7 @@ function buildCrmLayout(meta, currentState, probeEdges, layerMode) {
         id: `${eKey}|fault|${faultKey}`,
         from: eKey,
         to: faultKey,
-        label: "fault_to",
+        label: "⚡ fault_to",
         arrow: "forward",
         class: "crm-gedge is-fault",
       });
@@ -210,7 +224,9 @@ function buildCrmLayout(meta, currentState, probeEdges, layerMode) {
 
   return topology(
     { nodes, edges },
-    { direction: "LR", nodeWidth: 168, nodeHeight: 44, rankGap: 112, nodeGap: 28 },
+    direction === "TB"
+      ? { direction: "TB", nodeWidth: 164, nodeHeight: 44, rankGap: 72, nodeGap: 24 }
+      : { direction: "LR", nodeWidth: 168, nodeHeight: 44, rankGap: 112, nodeGap: 28 },
   );
 }
 
@@ -261,9 +277,9 @@ async function boot() {
     ledger: persisted
       ? [...persisted.ledger]
       : /** @type {Array<{ id: string, op: string, summary: string, ok: boolean }>} */ ([]),
-    traces:
-      /** @type {Array<{ seq: number, opcode: number, opName: string, summary: string, input: unknown, output: unknown, durationMs: number }>} */ ([]),
+    traces: /** @type {Array<import("./engine.js").TraceEntry>} */ ([]),
     graphLayer: persisted?.graphLayer ?? /** @type {"fsa" | "all"} */ ("fsa"),
+    graphDir: persisted?.graphDir ?? /** @type {"TB" | "LR"} */ ("TB"),
     inspectorTab: persisted?.inspectorTab ?? /** @type {"trace" | "canon" | "ledger"} */ ("trace"),
     coachOpen: persisted?.coachOpen ?? false,
     scenarioId: persisted?.scenarioId ?? "",
@@ -291,6 +307,7 @@ async function boot() {
       scenarioId: store.scenarioId,
       coachOpen: store.coachOpen,
       graphLayer: store.graphLayer,
+      graphDir: store.graphDir,
       inspectorTab: store.inspectorTab,
       theme: store.theme,
       ledger: store.ledger,
@@ -869,60 +886,77 @@ async function boot() {
       ]),
       lmn("div", { class: "sec-head" }, [lmn("h2", {}, "Available Actions (OP_PROBE)")]),
       actionsBox,
-      lmn("div", { class: "card" }, [
-        lmn("div", { class: "sec-head" }, [
-          lmn("span", { class: "lbl-row sec-label" }, ["AI SDR Guardrail", helpBtn("feat:ai_sdr")]),
+      lmn("details", { class: "card-details", "data-ref": "aiDetails" }, [
+        lmn("summary", { class: "card-summary" }, [
+          lmn("span", { class: "lbl-row sec-label" }, [
+            lmn("span", { class: "card-caret" }, "▸"),
+            "AI SDR Guardrail",
+            helpBtn("feat:ai_sdr"),
+          ]),
           lmn(
             "button",
             {
               type: "button",
               class: "btn btn-sm btn-accent",
               "data-ref": "runAiSdrBtn",
-              do: ({ on }) => on("click", runAiSdr),
+              do: ({ el, on }) =>
+                on("click", (ev) => {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  const det = el.closest("details");
+                  if (det) det.open = true;
+                  runAiSdr();
+                }),
             },
             "Run AI SDR Turn",
           ),
         ]),
-        aiBox,
+        lmn("div", { class: "card-details-body" }, [aiBox]),
       ]),
-      lmn("div", { class: "card" }, [
-        lmn("span", { class: "lbl-row sec-label" }, [
-          "Standalone Audit (OP_CHECK)",
-          helpBtn("feat:op_check"),
+      lmn("details", { class: "card-details", "data-ref": "auditDetails" }, [
+        lmn("summary", { class: "card-summary" }, [
+          lmn("span", { class: "lbl-row sec-label" }, [
+            lmn("span", { class: "card-caret" }, "▸"),
+            "Standalone Audit (OP_CHECK)",
+            helpBtn("feat:op_check"),
+          ]),
+          lmn("span", { class: "muted mono-xs" }, "tags"),
         ]),
-        lmn("div", { class: "btn-row" }, [
-          lmn(
-            "button",
-            {
-              type: "button",
-              class: "btn btn-sm",
-              "data-check-filter": "tier=compliance",
-              do: ({ on }) => on("click", () => runTagCheck(["tier=compliance"])),
-            },
-            "tier=compliance",
-          ),
-          lmn(
-            "button",
-            {
-              type: "button",
-              class: "btn btn-sm",
-              "data-check-filter": "tier=finance",
-              do: ({ on }) => on("click", () => runTagCheck(["tier=finance"])),
-            },
-            "tier=finance",
-          ),
-          lmn(
-            "button",
-            {
-              type: "button",
-              class: "btn btn-sm",
-              "data-check-filter": "all",
-              do: ({ on }) => on("click", () => runTagCheck(["@kind=gate"])),
-            },
-            "@kind=gate",
-          ),
+        lmn("div", { class: "card-details-body" }, [
+          lmn("div", { class: "btn-row" }, [
+            lmn(
+              "button",
+              {
+                type: "button",
+                class: "btn btn-sm",
+                "data-check-filter": "tier=compliance",
+                do: ({ on }) => on("click", () => runTagCheck(["tier=compliance"])),
+              },
+              "tier=compliance",
+            ),
+            lmn(
+              "button",
+              {
+                type: "button",
+                class: "btn btn-sm",
+                "data-check-filter": "tier=finance",
+                do: ({ on }) => on("click", () => runTagCheck(["tier=finance"])),
+              },
+              "tier=finance",
+            ),
+            lmn(
+              "button",
+              {
+                type: "button",
+                class: "btn btn-sm",
+                "data-check-filter": "all",
+                do: ({ on }) => on("click", () => runTagCheck(["@kind=gate"])),
+              },
+              "@kind=gate",
+            ),
+          ]),
+          checkBox,
         ]),
-        checkBox,
       ]),
     ]);
   };
@@ -978,6 +1012,23 @@ async function boot() {
       },
       "FSA + Gates",
     );
+    const btnDir = lmn(
+      "button",
+      {
+        type: "button",
+        class: "btn btn-sm",
+        "data-ref": "graphDirBtn",
+        title: "Toggle Top-to-Bottom vs Left-to-Right layout",
+        do: ({ on }) =>
+          on("click", () => {
+            store.graphDir = store.graphDir === "TB" ? "LR" : "TB";
+            fittedOnce = false;
+            persistNow();
+            store.revision += 1;
+          }),
+      },
+      "TB",
+    );
     const btnFit = lmn(
       "button",
       { type: "button", class: "btn btn-sm", do: ({ on }) => on("click", () => graphVis?.fit()) },
@@ -988,13 +1039,22 @@ async function boot() {
       void store.revision;
       btnFsa.classList.toggle("is-active", store.graphLayer === "fsa");
       btnAll.classList.toggle("is-active", store.graphLayer === "all");
+      btnDir.textContent = store.graphDir;
       if (!store.rawCanon) return;
       const meta = parseCanonMeta(store.rawCanon);
-      const layout = buildCrmLayout(meta, store.currentState, store.probeEdges, store.graphLayer);
+      const inspectedKey = store.techSpecId?.startsWith("node:") ? store.techSpecId.slice(5) : null;
+      const layout = buildCrmLayout(
+        meta,
+        store.currentState,
+        store.probeEdges,
+        store.graphLayer,
+        store.graphDir,
+        inspectedKey,
+      );
       summaryEl.textContent = `${layout.nodes.length} nodes · ${layout.edges.length} edges`;
       if (!graphVis) {
         graphVis = graph(layout, {
-          direction: "LR",
+          direction: store.graphDir,
           ariaLabel: "Deal-Desk FSA and Gate Topology",
           nodeTemplate: () => lmn("div", { "data-davis": "node" }),
           patchNode: patchGraphNode,
@@ -1013,15 +1073,15 @@ async function boot() {
     return lmn("div", { class: "pane-fill" }, [
       lmn("div", { class: "pane-toolbar" }, [
         lmn("span", { class: "sec-label" }, "Workflow Map (click node to inspect)"),
-        lmn("div", { class: "btn-row" }, [summaryEl, btnFsa, btnAll, btnFit]),
+        lmn("div", { class: "btn-row" }, [summaryEl, btnFsa, btnAll, btnDir, btnFit]),
       ]),
       hostEl,
       lmn("div", { class: "legend-bar" }, [
         lmn("span", { class: "leg is-current" }, "Current"),
-        lmn("span", { class: "leg is-passable" }, "Passable"),
-        lmn("span", { class: "leg is-waived" }, "Waived"),
-        lmn("span", { class: "leg is-blocked" }, "Blocked"),
-        lmn("span", { class: "leg is-fault" }, "fault_to Hold"),
+        lmn("span", { class: "leg is-passable" }, "✓ Passable"),
+        lmn("span", { class: "leg is-waived" }, "⚠ Waived"),
+        lmn("span", { class: "leg is-blocked" }, "✕ Blocked (gate)"),
+        lmn("span", { class: "leg is-fault" }, "⚡ fault_to (crash)"),
       ]),
     ]);
   };
@@ -1134,22 +1194,44 @@ async function boot() {
       );
 
       if (store.inspectorTab === "trace") {
-        const latest = [...store.traces].reverse().slice(0, 40);
+        const latest = [...store.traces].reverse().slice(0, 30);
         tabContent.replaceChildren(
           ...latest.map((t) =>
-            lmn("details", { class: "trace-row", "data-trace-op": t.opName }, [
-              lmn("summary", {}, [
-                lmn("span", { class: "trace-seq" }, `#${t.seq}`),
-                lmn("span", { class: "trace-op" }, t.opName),
-                lmn("span", { class: "trace-sum" }, t.summary),
-                lmn("span", { class: "trace-ms" }, `${t.durationMs}ms`),
-              ]),
-              lmn(
-                "pre",
-                { class: "trace-json" },
-                JSON.stringify({ in: t.input, out: t.output }, null, 2),
-              ),
-            ]),
+            lmn(
+              "details",
+              { class: `trace-row ${t.ok ? "is-ok" : "is-err"}`, "data-trace-op": t.opName },
+              [
+                lmn("summary", {}, [
+                  lmn("span", { class: "trace-seq" }, `#${t.seq}`),
+                  lmn("span", { class: "trace-op" }, t.opName),
+                  lmn("span", { class: "trace-sum" }, t.summary),
+                  t.resumes.length > 0
+                    ? lmn("span", { class: "trace-hops" }, `${t.resumes.length} ops`)
+                    : "",
+                  lmn("span", { class: "trace-ms" }, `${t.durationMs}ms`),
+                ]),
+                t.resumes.length > 0
+                  ? lmn(
+                      "div",
+                      { class: "trace-hops-list" },
+                      t.resumes.map((h) =>
+                        lmn(
+                          "span",
+                          { class: `hop-pill ${h.ok ? "is-ok" : "is-err"}` },
+                          `${h.id} (${h.op})`,
+                        ),
+                      ),
+                    )
+                  : "",
+                lmn(
+                  "pre",
+                  { class: "trace-json" },
+                  highlightJson(
+                    JSON.stringify({ in: t.input, resumes: t.resumes, out: t.output }, null, 2),
+                  ),
+                ),
+              ],
+            ),
           ),
         );
       } else if (store.inspectorTab === "canon") {
@@ -1168,7 +1250,7 @@ async function boot() {
                 },
                 [
                   lmn("span", { class: "canon-gutter" }, `${shortFile}:${ln.fileLine}`),
-                  lmn("code", { class: "canon-code" }, ln.text),
+                  lmn("code", { class: "canon-code" }, highlightJson(ln.text)),
                 ],
               );
             }),
@@ -1446,9 +1528,9 @@ async function boot() {
     {
       views: {
         desk: {
-          deal: { size: "390px", min: 280 },
-          graph: { split: "right", of: "deal", ratio: 0.5, min: 240 },
-          inspector: { split: "right", of: "graph", ratio: 0.52, min: 280 },
+          deal: { size: "360px", min: 280 },
+          graph: { split: "right", of: "deal", ratio: 0.5, min: 320 },
+          inspector: { split: "right", of: "graph", ratio: 0.64, min: 300 },
         },
       },
       panes: {

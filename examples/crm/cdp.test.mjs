@@ -206,6 +206,9 @@ describe("examples/crm pure exert.wasm headless CDP verification (fail-closed)",
         const tick = (ms = 50) => new Promise((r) => setTimeout(r, ms));
         const hasFavicon = Boolean(document.querySelector("link[rel='icon'][href^='data:image/svg+xml']"));
         const title = document.title;
+        const graphDirDefault = document.querySelector("[data-ref='graphDirBtn']")?.textContent;
+        const flatResumes = document.querySelectorAll(".trace-row[data-trace-op='OP_RESUME']").length;
+        const groupedTraces = document.querySelectorAll(".trace-row").length;
 
         document.querySelector("[data-tech-id='fact:discount_pct']").click();
         await tick();
@@ -214,6 +217,9 @@ describe("examples/crm pure exert.wasm headless CDP verification (fail-closed)",
         document.querySelector("[data-ref='techJumpBtn']").click();
         await tick();
         const highlightedLines = document.querySelectorAll(".canon-line.is-highlight").length;
+        const synTokens = document.querySelectorAll(".canon-code .syn-key").length;
+        const scroller = document.querySelector("[data-ref='inspectorScroll']");
+        const canonScrollable = Boolean(scroller && scroller.scrollHeight > scroller.clientHeight);
 
         document.querySelector("[data-ref='coachToggleBtn']").click();
         await tick();
@@ -224,14 +230,19 @@ describe("examples/crm pure exert.wasm headless CDP verification (fail-closed)",
         await tick(60);
         const shaBoxText = document.querySelector("[data-ref='coachShaBox']")?.textContent ?? "";
 
-        return { hasFavicon, title, popVisible, popText, highlightedLines, coachBlockedText, shaBoxText };
+        return { hasFavicon, title, graphDirDefault, flatResumes, groupedTraces, popVisible, popText, highlightedLines, synTokens, canonScrollable, coachBlockedText, shaBoxText };
       })()`);
 
       assert.equal(part1.hasFavicon, true);
       assert.equal(part1.title, "Exert · CRM Deal-Desk");
+      assert.equal(part1.graphDirDefault, "TB");
+      assert.equal(part1.flatResumes, 0);
+      assert.ok(part1.groupedTraces >= 3);
       assert.equal(part1.popVisible, true);
       assert.match(part1.popText, /base\.jsonl:/);
       assert.equal(part1.highlightedLines, 1);
+      assert.ok(part1.synTokens >= 20, "Expected JSONL syntax highlight tokens");
+      assert.equal(part1.canonScrollable, true, "Active JSONL must be scrollable");
       assert.match(part1.coachBlockedText, /did not pass the gates/);
       assert.match(part1.shaBoxText, /Canon SHA changed:/);
 

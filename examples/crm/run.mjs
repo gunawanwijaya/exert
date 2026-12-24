@@ -144,6 +144,10 @@ assert.equal(marginLoc?.overridden, true);
 const waiverSha = client.load(mapped.text).data?.fingerprint;
 assert.ok(waiverSha && waiverSha !== baseLoaded.data?.fingerprint, "Overlay must alter Canon SHA");
 
+assert.ok(
+  traceLog.some((t) => t.opName === "OP_STEP" && t.resumes.length > 0),
+  "grouped_trace_resumes",
+);
 assert.equal(client.clear().data, true);
 console.log(
   JSON.stringify({
