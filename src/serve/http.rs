@@ -209,11 +209,29 @@ fn read_http_request(stream: &TcpStream) -> Result<HttpReq, ReadErr> {
 
 fn is_loopback_origin(origin: &str) -> bool {
     let low = origin.trim().to_ascii_lowercase();
-    low.starts_with("http://localhost")
-        || low.starts_with("http://127.0.0.1")
-        || low.starts_with("http://[::1]")
-        || low.starts_with("https://localhost")
-        || low.starts_with("https://127.0.0.1")
+    let Some(rest) = low
+        .strip_prefix("http://")
+        .or_else(|| low.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    let Some(port_part) = authority
+        .strip_prefix("[::1]")
+        .or_else(|| authority.strip_prefix("localhost"))
+        .or_else(|| authority.strip_prefix("127.0.0.1"))
+    else {
+        return false;
+    };
+    if port_part.is_empty() {
+        return true;
+    }
+    let Some(port_str) = port_part.strip_prefix(':') else {
+        return false;
+    };
+    !port_str.is_empty()
+        && port_str.bytes().all(|b| b.is_ascii_digit())
+        && port_str.parse::<u16>().is_ok_and(|p| p > 0)
 }
 
 fn extract_cookie<'a>(cookie_hdr: &'a str, name: &str) -> Option<&'a str> {

@@ -948,13 +948,11 @@ fn positive_and_negative_serve_auth_and_acl() {
 #[test]
 fn positive_and_negative_admin_openapi_contract_and_auth() {
     use exert::serve::auth::{generate_agent_token, hash_password};
-    use exert::serve::{ServeConfig, run_serve};
     use serde_json::{Value, json};
     use std::fs;
     use std::io::{Read, Write};
-    use std::net::{TcpListener, TcpStream};
+    use std::net::TcpStream;
     use std::thread;
-    use std::time::Duration;
 
     fn http_call(
         port: u16,
@@ -1029,27 +1027,10 @@ fn positive_and_negative_admin_openapi_contract_and_auth() {
         + "\n";
     fs::write(&canon_file, &canon_body).expect("write canon");
 
-    let probe_listener = TcpListener::bind(("127.0.0.1", 0)).expect("ephemeral port");
-    let port = probe_listener.local_addr().expect("addr").port();
-    drop(probe_listener);
-
-    let canon_arg = canon_file.display().to_string();
-    thread::spawn(move || {
-        let _ = run_serve(ServeConfig {
-            env_file: None,
-            files: vec![canon_arg],
-            http: true,
-            stdio: false,
-            port: Some(port),
-        });
-    });
-
-    for _ in 0..50 {
-        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            break;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
+    let hub = SessionHub::open(vec![canon_file.display().to_string()]).expect("open hub");
+    let (listener, addr) = bind_http_listener(Some(0)).expect("bind ephemeral");
+    let port = addr.port();
+    thread::spawn(move || serve_http_loop(hub, listener));
 
     // 1. Verify /admin HTML shell and /admin/openapi.json match schemas/openapi.admin.json
     let (html_code, _, _) = http_call(port, "GET", "/admin", &[], "");
@@ -1801,9 +1782,6 @@ fn session_hub_run_ring_condvar_and_eviction() {
 fn positive_and_negative_mcp_explicit_env_file_fails_closed() {
     use exert::serve::auth::generate_agent_token;
     use exert::serve::env_store::upsert_env_file;
-    use exert::serve::{ServeConfig, run_serve};
-    use std::net::TcpListener;
-    use std::time::Duration;
 
     fn post_mcp(addr: std::net::SocketAddr, auth: Option<&str>, body: &str) -> (u16, String) {
         let mut s = TcpStream::connect(addr).expect("connect");
@@ -1860,29 +1838,11 @@ fn positive_and_negative_mcp_explicit_env_file_fails_closed() {
     let env_sec = dir_sec.join("custom.env");
     upsert_env_file(&env_sec, "EXERT_TEST_BOT_SHA", &sha).expect("write token");
 
-    let probe = TcpListener::bind(("127.0.0.1", 0)).expect("ephemeral port");
-    let port = probe.local_addr().expect("addr").port();
-    drop(probe);
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-
-    let f_arg = file_sec.display().to_string();
-    let e_arg = env_sec.display().to_string();
-    thread::spawn(move || {
-        let _ = run_serve(ServeConfig {
-            files: vec![f_arg],
-            stdio: false,
-            http: true,
-            port: Some(port),
-            env_file: Some(e_arg),
-        });
-    });
-
-    for _ in 0..50 {
-        if TcpStream::connect(addr).is_ok() {
-            break;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
+    let hub_sec =
+        SessionHub::open_with_env(vec![file_sec.display().to_string()], Some(env_sec.clone()))
+            .expect("open explicit env hub");
+    let (listener, addr) = bind_http_listener(Some(0)).expect("bind explicit env");
+    thread::spawn(move || serve_http_loop(hub_sec, listener));
 
     let init_req = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
     let call_req = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"exert_check","arguments":{"targets":["g1"]}}}"#;
@@ -2707,7 +2667,7 @@ fn positive_mcp_stdio_pipe_propagates_meta_traceparent() {
 #[cfg(all(feature = "cli", unix))]
 #[test]
 fn positive_and_negative_cli_auth_to_serve_http_provisioning() {
-    use std::net::TcpListener;
+    use std::io::{BufRead, BufReader};
     use std::os::unix::fs::PermissionsExt;
     use std::process::{Command, Stdio};
     use std::time::Duration;
@@ -2811,17 +2771,12 @@ fn positive_and_negative_cli_auth_to_serve_http_provisioning() {
 
     // 3. Restore 0600 permissions and boot real `exert serve --http` on an ephemeral port
     fs::set_permissions(&env_path, fs::Permissions::from_mode(0o600)).unwrap();
-    let port = {
-        let l = TcpListener::bind("127.0.0.1:0").expect("pick free port");
-        l.local_addr().unwrap().port()
-    };
-
-    let srv = Command::new(bin)
+    let mut srv = Command::new(bin)
         .args([
             "serve",
             "--http",
             "-p",
-            &port.to_string(),
+            "0",
             "-f",
             &canon_path.display().to_string(),
             "-f",
@@ -2830,9 +2785,11 @@ fn positive_and_negative_cli_auth_to_serve_http_provisioning() {
             &env_path.display().to_string(),
         ])
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("spawn exert serve");
+
+    let stderr = srv.stderr.take().expect("piped stderr");
 
     struct KillOnDrop(std::process::Child);
     impl Drop for KillOnDrop {
@@ -2841,20 +2798,46 @@ fn positive_and_negative_cli_auth_to_serve_http_provisioning() {
             let _ = self.0.wait();
         }
     }
-    let _guard = KillOnDrop(srv);
+    let mut _guard = KillOnDrop(srv);
 
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    let mut ready = false;
-    for _ in 0..40 {
-        if TcpStream::connect(addr).is_ok() {
-            ready = true;
+    let mut stderr_reader = BufReader::new(stderr);
+    let mut line = String::new();
+    let mut captured_stderr = String::new();
+    let mut bound_addr: Option<std::net::SocketAddr> = None;
+    loop {
+        line.clear();
+        let n = stderr_reader.read_line(&mut line).expect("read stderr");
+        if n == 0 {
             break;
         }
-        thread::sleep(Duration::from_millis(50));
+        captured_stderr.push_str(&line);
+        if let Some(rest) = line
+            .trim()
+            .strip_prefix("exert admin & mcp http listening on http://")
+            && let Some(addr_str) = rest.strip_suffix("/admin")
+        {
+            bound_addr = Some(
+                addr_str
+                    .parse::<std::net::SocketAddr>()
+                    .unwrap_or_else(|e| panic!("invalid listen addr '{addr_str}': {e}")),
+            );
+            break;
+        }
     }
-    assert!(ready, "exert serve did not bind on {addr}");
+    let addr = bound_addr.unwrap_or_else(|| {
+        let status = _guard.0.try_wait().ok().flatten();
+        panic!("exert serve exited before listening (status={status:?}): {captured_stderr}");
+    });
+    let port = addr.port();
+    thread::spawn(move || {
+        let mut sink = std::io::sink();
+        let _ = std::io::copy(&mut stderr_reader, &mut sink);
+    });
 
-    let post_mcp = |auth_hdr: Option<&str>, payload: &serde_json::Value| -> (String, String) {
+    let post_mcp = |label: &str,
+                    auth_hdr: Option<&str>,
+                    payload: &serde_json::Value|
+     -> (String, String) {
         let body = serde_json::to_string(payload).unwrap();
         let mut raw = format!(
             "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
@@ -2865,22 +2848,33 @@ fn positive_and_negative_cli_auth_to_serve_http_provisioning() {
         }
         raw.push_str("\r\n");
         raw.push_str(&body);
-        let mut s = TcpStream::connect(addr).unwrap();
-        s.write_all(raw.as_bytes()).unwrap();
+        let mut s =
+            TcpStream::connect(addr).unwrap_or_else(|e| panic!("[{label}] connect {addr}: {e}"));
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.write_all(raw.as_bytes())
+            .unwrap_or_else(|e| panic!("[{label}] write: {e}"));
         let mut resp = String::new();
-        s.read_to_string(&mut resp).unwrap();
-        let (head, b) = resp.split_once("\r\n\r\n").expect("http split");
+        s.read_to_string(&mut resp)
+            .unwrap_or_else(|e| panic!("[{label}] read: {e}"));
+        let (head, b) = resp
+            .split_once("\r\n\r\n")
+            .unwrap_or_else(|| panic!("[{label}] malformed HTTP response: {resp:?}"));
         (head.to_string(), b.to_string())
     };
 
     // 4a. Unauthenticated POST /mcp -> 401 E_UNAUTHENTICATED
-    let (h_unauth, b_unauth) =
-        post_mcp(None, &json!({"jsonrpc":"2.0","id":1,"method":"initialize"}));
+    let (h_unauth, b_unauth) = post_mcp(
+        "4a_unauth",
+        None,
+        &json!({"jsonrpc":"2.0","id":1,"method":"initialize"}),
+    );
     assert!(h_unauth.starts_with("HTTP/1.1 401"), "got: {h_unauth}");
     assert!(b_unauth.contains("E_UNAUTHENTICATED"), "got: {b_unauth}");
 
     // 4b. Wrong Bearer token -> 401
     let (h_bad, _) = post_mcp(
+        "4b_bad_bearer",
         Some("exert_tok_wrong"),
         &json!({"jsonrpc":"2.0","id":2,"method":"initialize"}),
     );
@@ -2888,6 +2882,7 @@ fn positive_and_negative_cli_auth_to_serve_http_provisioning() {
 
     // 4c. Valid Bearer token -> allowed `exert_query` succeeds (200)
     let (h_ok, b_ok) = post_mcp(
+        "4c_query_ok",
         Some(&raw_tok),
         &json!({
             "jsonrpc": "2.0",
@@ -2909,6 +2904,7 @@ fn positive_and_negative_cli_auth_to_serve_http_provisioning() {
 
     // 4d. Valid Bearer token -> disallowed `exert_step` rejected with E_FORBIDDEN
     let (h_forb, b_forb) = post_mcp(
+        "4d_step_forbidden",
         Some(&raw_tok),
         &json!({
             "jsonrpc": "2.0",
@@ -2928,5 +2924,77 @@ fn positive_and_negative_cli_auth_to_serve_http_provisioning() {
     );
 
     drop(_guard);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn positive_and_negative_http_loopback_origin_validation() {
+    let (dir, file) = temp_canon(
+        "origin_validation",
+        "{\"kind\":\"gate\",\"id\":\"g1\",\"cmd\":[\"true\"]}\n",
+    );
+    let hub = SessionHub::open(vec![file.display().to_string()]).expect("open origin hub");
+    let (listener, addr) = bind_http_listener(Some(0)).expect("bind origin");
+    thread::spawn(move || serve_http_loop(hub, listener));
+
+    let post_with_origin = |origin: &str| -> (String, String) {
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+        let raw = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let mut s = TcpStream::connect(addr).expect("connect");
+        s.write_all(raw.as_bytes()).expect("write");
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).expect("read");
+        let (head, b) = resp.split_once("\r\n\r\n").expect("http split");
+        (head.to_string(), b.to_string())
+    };
+
+    for valid in [
+        "http://localhost",
+        "http://localhost/",
+        "http://localhost:7437",
+        "http://127.0.0.1:7437",
+        "https://127.0.0.1:8443",
+        "http://[::1]",
+        "http://[::1]:7437",
+        "https://[::1]:8443",
+        "HTTP://LOCALHOST:8080",
+    ] {
+        let (head, body) = post_with_origin(valid);
+        assert!(
+            head.starts_with("HTTP/1.1 200 OK"),
+            "expected 200 for valid loopback origin '{valid}', got: {head} | {body}"
+        );
+    }
+
+    for invalid in [
+        "https://evil.example",
+        "http://localhost.evil.com",
+        "http://127.0.0.1.evil.com",
+        "http://[::1].evil.com",
+        "http://localhost@evil.com",
+        "http://localhost?evil",
+        "http://127.0.0.12",
+        "http://localhost:99999",
+        "http://localhost:+80",
+        "http://localhost:0",
+        "http://localhost:",
+        "http://localhost:7437/path",
+        "http://localhost//",
+        "ftp://localhost",
+    ] {
+        let (head, body) = post_with_origin(invalid);
+        assert!(
+            head.starts_with("HTTP/1.1 403"),
+            "expected 403 for spoofed origin '{invalid}', got: {head} | {body}"
+        );
+        assert!(
+            body.contains("E_ORIGIN_DENIED"),
+            "expected E_ORIGIN_DENIED for '{invalid}', got: {body}"
+        );
+    }
+
     let _ = fs::remove_dir_all(&dir);
 }

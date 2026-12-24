@@ -44,15 +44,15 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `src/serve/admin_api.rs` | 79.30% | 78.12% | 81.40% | 106 |
 | `src/serve/auth.rs` | 92.44% | 88.49% | 94.12% | 9 |
 | `src/serve/env_store.rs` | 73.93% | 73.60% | 73.91% | 67 |
-| `src/serve/http.rs` | 79.07% | 75.96% | 81.82% | 112 |
+| `src/serve/http.rs` | 79.27% | 76.29% | 84.21% | 114 |
 | `src/serve/mcp_rpc.rs` | 97.08% | 94.96% | 88.46% | 10 |
 | `src/serve/mcp_tools.rs` | 87.53% | 84.90% | 86.96% | 59 |
 | `src/serve/mcp_upstream.rs` | 77.39% | 80.87% | 64.71% | 52 |
-| `src/serve/mod.rs` | 75.16% | 71.51% | 33.33% | 38 |
+| `src/serve/mod.rs` | 71.90% | 67.04% | 33.33% | 43 |
 | `src/serve/session.rs` | 90.04% | 87.87% | 89.47% | 54 |
 | `src/serve/stdio.rs` | 66.67% | 64.71% | 50.00% | 8 |
 | `src/unsafe_ffi.rs` | 88.48% | 89.55% | 100.00% | 19 |
-| **all rust files** | **88.28%** | **85.90%** | **86.89%** | **1038** |
+| **all rust files** | **88.22%** | **85.82%** | **86.98%** | **1045** |
 <!-- /unit-cover-rust.md -->
 
 ## 2. Artifact Size Budgets (`bench-size.md`)
@@ -60,7 +60,7 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- bench-size.md -->
 | Artifact | Raw Size | Gzip (L9) | Budget |
 | :--- | ---: | ---: | ---: |
-| `exert` (release CLI) | **`1,415,768 B`** | `664,624 B` | `<= 2,000,000 B` |
+| `exert` (release CLI) | **`1,415,832 B`** | `664,640 B` | `<= 2,000,000 B` |
 | `exert.wasm` (`wasm32` `ffi`) | **`402,432 B`** | `133,289 B` | `<= 450,000 B` |
 | `admin.min.html` (`web/admin/` + `lmnop@0.6.1`) | **`244,926 B`** | `81,907 B` | `<= 262,144 B` |
 <!-- /bench-size.md -->
@@ -70,9 +70,9 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- bench-exert-core.md -->
 | Workload | Throughput | Elapsed | Detail |
 | :--- | ---: | ---: | :--- |
-| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `159 runs/s` | `313.59 ms` | `fp=5bcdb061` |
-| 2. Two-phase FSA step (2000 transitions) | `46,108 steps/s` | `43.38 ms` | `gates+effects=2` |
-| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `71 queries/s` | `2832.79 ms` | `SmallBitSet` |
+| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `132 runs/s` | `378.97 ms` | `fp=5bcdb061` |
+| 2. Two-phase FSA step (2000 transitions) | `39,227 steps/s` | `50.98 ms` | `gates+effects=2` |
+| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `58 queries/s` | `3465.41 ms` | `SmallBitSet` |
 <!-- /bench-exert-core.md -->
 
 ## 4. Core Unit, Fuzz & Concurrency Matrix (`unit-exert-core.md`)
@@ -151,6 +151,7 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 | `mcp_unit` | Positive | `positive_cross_transport_parity_lite_cli_and_http_mcp` |
 | `mcp_unit` | Positive | `positive_mcp_stdio_pipe_propagates_meta_traceparent` |
 | `mcp_unit` | Positive | `positive_and_negative_cli_auth_to_serve_http_provisioning` |
+| `mcp_unit` | Positive | `positive_and_negative_http_loopback_origin_validation` |
 | `conv_unit` | Positive | `positive_bpmn_roundtrip_and_cross_format_to_asl` |
 | `conv_unit` | Positive | `positive_dmn_roundtrip_preserves_hit_order_priority` |
 | `conv_unit` | Positive | `positive_cmmn_roundtrip_preserves_sentries_and_plan_items` |
