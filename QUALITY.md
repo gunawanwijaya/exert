@@ -70,9 +70,9 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- bench-exert-core.md -->
 | Workload | Throughput | Elapsed | Detail |
 | :--- | ---: | ---: | :--- |
-| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `114 runs/s` | `437.70 ms` | `fp=5bcdb061` |
-| 2. Two-phase FSA step (2000 transitions) | `32,385 steps/s` | `61.76 ms` | `gates+effects=2` |
-| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `56 queries/s` | `3558.74 ms` | `SmallBitSet` |
+| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `144 runs/s` | `346.48 ms` | `fp=5bcdb061` |
+| 2. Two-phase FSA step (2000 transitions) | `46,394 steps/s` | `43.11 ms` | `gates+effects=2` |
+| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `64 queries/s` | `3147.23 ms` | `SmallBitSet` |
 <!-- /bench-exert-core.md -->
 
 ## 4. Core Unit, Fuzz & Concurrency Matrix (`unit-exert-core.md`)

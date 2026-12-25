@@ -1,0 +1,1 @@
+{"kind":"gate","id":"g_pick_depth_ok","override":true,"op":"check_pick_depth","args":["$pick_depth","$discard_len","any_depth"],"tags":{"scope":"draw"},"desc":"Strict Stack Dig (Makan Tengah): allows digging k cards deep when buried target melds with >= 2 cards already in hand"}

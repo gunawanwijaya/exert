@@ -1,0 +1,82 @@
+{"$schema":"../../../../schemas/exert.v1.json","kind":"meta","root":".","initial":"ready"}
+{"kind":"state","id":"ready","tags":{"phase":"setup"},"desc":"Awaiting SHA-256 deck commitment and initial 7-card (3-4P) or 10-card (2P) deal"}
+{"kind":"state","id":"draw_phase","tags":{"phase":"draw"},"desc":"Active seat must draw 1 from Stock or eat from Discard (masked by OP_PROBE)"}
+{"kind":"state","id":"meld_phase","tags":{"phase":"meld"},"desc":"Active seat may lay melds, lay off onto table melds, or discard 1 to end turn"}
+{"kind":"state","id":"turn_check","tags":{"phase":"router"},"desc":"Routes round close, stock exhaustion, next clockwise seat, or continued melding"}
+{"kind":"state","id":"settled","tags":{"phase":"done"},"desc":"Round scored, race-to-500 updated, and seed/deck revealed for SHA-256 verification"}
+{"kind":"fact","id":"scoring_mode","default":"classic","desc":"Classic face-value scoring (A=1, 2-10=face, JQK=10)"}
+{"kind":"fact","id":"dasar_seri_active","default":false,"desc":"True when Dasar Seri overlay requires an opening Series before Sets, lay-offs, or discarding Aces"}
+{"kind":"fact","id":"wajib_turun_active","default":false,"desc":"True when Wajib Turun (or No Middle Pick) requires immediately melding eaten discard cards"}
+{"kind":"fact","id":"commit_sha256","default":"","desc":"Pre-deal SHA-256(seed:deck) commitment published before card 1 is dealt"}
+{"kind":"fact","id":"stock_len","default":0,"desc":"Remaining cards sealed in Stock inside dealer.worker.js"}
+{"kind":"fact","id":"discard_len","default":0,"desc":"Card count in Discard pile"}
+{"kind":"fact","id":"pick_depth","default":1,"desc":"How many cards deep from top of Discard to eat (1 = top card)"}
+{"kind":"fact","id":"can_meld_hand_only","default":false,"desc":"True when target card forms a fresh 3+ card meld using >= 2 cards already in hand"}
+{"kind":"fact","id":"can_meld_hand_seri","default":false,"desc":"True when target card forms an opening Series (suited run or 4 Aces) using >= 2 cards already in hand"}
+{"kind":"fact","id":"can_meld_hand_edge","default":false,"desc":"True when target card forms a fresh Set or edge-only run using >= 2 cards already in hand"}
+{"kind":"fact","id":"can_meld_hand_edge_seri","default":false,"desc":"True when target card forms an edge-only run or 4 Aces using >= 2 cards already in hand"}
+{"kind":"fact","id":"can_layoff_top","default":false,"desc":"True when target card can legally lay off onto an open table meld"}
+{"kind":"fact","id":"seat_has_pure_seri","default":false,"desc":"True once active seat has laid down an opening Series (suited run or 4 Aces) this round"}
+{"kind":"fact","id":"eaten_must_meld","default":false,"desc":"True while an eaten/dug target card must be melded before unrelated actions or discard"}
+{"kind":"fact","id":"eaten_from_dig","default":false,"desc":"True when mandatory eaten card came from a buried Stack Dig (depth > 1)"}
+{"kind":"fact","id":"selected_valid_meld","default":false,"desc":"True when currently selected hand cards form a legal Set (Tris/Four) or Run (Seri)"}
+{"kind":"fact","id":"selected_is_series","default":false,"desc":"True when selected meld qualifies as an opening Series (suited run or 4 Aces)"}
+{"kind":"fact","id":"selected_has_ace_low","default":false,"desc":"True when selected run uses Ace low (A-2-3)"}
+{"kind":"fact","id":"selected_cross_band","default":false,"desc":"True when selected run crosses Number (2-10) and Court/Ace (J-Q-K-A) bands"}
+{"kind":"fact","id":"selected_includes_eaten","default":false,"desc":"True when current meld or lay-off selection includes the mandatory eaten target card"}
+{"kind":"fact","id":"selected_eaten_is_middle","default":false,"desc":"True when mandatory eaten target card sits strictly in the middle of a selected run"}
+{"kind":"fact","id":"selected_dig_hand_cards","default":0,"desc":"Count of pre-dig hand cards (excluding dug target and scooped cards) in current meld selection"}
+{"kind":"fact","id":"selected_valid_layoff","default":false,"desc":"True when 1 selected hand card legally extends an existing open table meld"}
+{"kind":"fact","id":"selected_layoff_cross_band","default":false,"desc":"True when 1 selected card would extend a table run only by crossing 10 <-> J"}
+{"kind":"fact","id":"selected_count","default":0,"desc":"Number of hand cards currently selected"}
+{"kind":"fact","id":"selected_is_ace","default":false,"desc":"True when single selected card is an Ace"}
+{"kind":"fact","id":"selected_is_rediscard","default":false,"desc":"True when selected single card is the exact top card just eaten from Discard this turn"}
+{"kind":"fact","id":"hand_len","default":0,"desc":"Cards remaining in active seat hand"}
+{"kind":"fact","id":"turn_ended","default":false,"desc":"True after active seat discards to finish their turn"}
+{"kind":"gate","id":"g_has_stock","op":"check_gt_zero","args":["$stock_len","E_STOCK_EMPTY","Stock pile is empty"],"tags":{"scope":"draw"},"desc":"Stock must contain at least 1 card"}
+{"kind":"gate","id":"g_has_discard","op":"check_gt_zero","args":["$discard_len","E_DISCARD_EMPTY","Discard pile is empty"],"tags":{"scope":"draw"},"desc":"Discard pile must contain at least 1 card"}
+{"kind":"gate","id":"g_pick_depth_ok","op":"check_pick_depth","args":["$pick_depth","$discard_len","top_only"],"tags":{"scope":"draw"},"desc":"Classic Rummy: top-of-discard pickup only (stack digging disabled)"}
+{"kind":"gate","id":"g_dig_meldable","op":"check_dig_meldable","args":["$pick_depth","$can_meld_hand_only"],"tags":{"scope":"draw"},"desc":"Strict Stack Dig: buried target must form a fresh meld with >= 2 cards already in hand"}
+{"kind":"gate","id":"g_wajib_eat_meldable","op":"check_wajib_eat","args":["$pick_depth","$can_meld_hand_only","$can_layoff_top","off"],"tags":{"scope":"draw"},"desc":"Classic Rummy: top-card pickup does not require immediate melding"}
+{"kind":"gate","id":"g_eat_seri_ok","op":"check_eat_seri","args":["$pick_depth","$seat_has_pure_seri","$can_meld_hand_seri","$wajib_turun_active","off"],"tags":{"scope":"draw"},"desc":"Classic Rummy: no opening Series prerequisite before eating or digging"}
+{"kind":"gate","id":"g_no_middle_pick_eat","op":"check_no_middle_pick_eat","args":["$pick_depth","$dasar_seri_active","$seat_has_pure_seri","$can_meld_hand_only","$can_meld_hand_seri","$can_meld_hand_edge","$can_meld_hand_edge_seri","$can_layoff_top","$wajib_turun_active","off"],"tags":{"scope":"draw"},"desc":"Classic Rummy: middle-pick runs allowed"}
+{"kind":"gate","id":"g_valid_meld","op":"check_flag","args":["$selected_valid_meld","E_INVALID_MELD","Select 3+ cards forming a valid Set (Tris/Four) or Suited Run (Seri)"],"tags":{"scope":"meld"},"desc":"Selection must form a valid 3+ card Set or Suited Run"}
+{"kind":"gate","id":"g_ace_run_ok","op":"check_ace_run","args":["$selected_has_ace_low","ace_low_ok"],"tags":{"scope":"meld"},"desc":"Classic Rummy: both A-2-3 (Ace low) and Q-K-A (Ace high) runs are legal"}
+{"kind":"gate","id":"g_run_band_ok","op":"check_run_band","args":["$selected_cross_band","cross_ok"],"tags":{"scope":"meld"},"desc":"Classic Rummy: runs may cross 9-10-J freely"}
+{"kind":"gate","id":"g_dasar_seri_meld","op":"check_dasar_seri_meld","args":["$seat_has_pure_seri","$selected_is_series","off"],"tags":{"scope":"meld"},"desc":"Classic Rummy: Sets may be melded before any Series"}
+{"kind":"gate","id":"g_meld_eaten_first","op":"check_eaten_first","args":["$eaten_must_meld","$selected_includes_eaten"],"tags":{"scope":"meld"},"desc":"If a card was eaten/dug under mandatory meld, it must be melded first"}
+{"kind":"gate","id":"g_dig_two_in_hand","op":"check_dig_two_in_hand","args":["$eaten_must_meld","$eaten_from_dig","$selected_dig_hand_cards"],"tags":{"scope":"meld"},"desc":"Strict Stack Dig: mandatory meld for dug card must use >= 2 cards already in hand (no 2-discard + 1-hand)"}
+{"kind":"gate","id":"g_no_middle_pick_meld","op":"check_no_middle_pick_meld","args":["$eaten_must_meld","$selected_eaten_is_middle","off"],"tags":{"scope":"meld"},"desc":"Classic Rummy: eaten target may sit in the middle of a run"}
+{"kind":"gate","id":"g_valid_layoff","op":"check_flag","args":["$selected_valid_layoff","E_INVALID_LAYOFF","Select 1 card that legally extends an open table meld"],"tags":{"scope":"meld"},"desc":"Selected card must legally extend an open Set or Run on the table"}
+{"kind":"gate","id":"g_layoff_band_ok","op":"check_run_band","args":["$selected_layoff_cross_band","cross_ok"],"tags":{"scope":"meld"},"desc":"Classic Rummy: lay-offs may cross 10 <-> J freely"}
+{"kind":"gate","id":"g_dasar_seri_layoff","op":"check_dasar_seri","args":["$seat_has_pure_seri","off"],"tags":{"scope":"meld"},"desc":"Classic Rummy: laying off onto open melds requires no prior Series"}
+{"kind":"gate","id":"g_dig_no_layoff","op":"check_dig_no_layoff","args":["$eaten_must_meld","$eaten_from_dig"],"tags":{"scope":"meld"},"desc":"Strict Stack Dig: buried card must be melded with >= 2 cards from hand, not a lay-off"}
+{"kind":"gate","id":"g_layoff_eaten_first","op":"check_eaten_first","args":["$eaten_must_meld","$selected_includes_eaten"],"tags":{"scope":"meld"},"desc":"If a card was eaten under mandatory meld, lay-off must use that card first"}
+{"kind":"gate","id":"g_valid_discard","op":"check_eq_one","args":["$selected_count","E_SELECT_ONE_CARD","Select exactly 1 card to discard"],"tags":{"scope":"discard"},"desc":"Must select exactly 1 card to discard"}
+{"kind":"gate","id":"g_no_rediscard","op":"check_no_rediscard","args":["$selected_is_rediscard","$hand_len","off"],"tags":{"scope":"discard"},"desc":"Classic Rummy: rediscarding a freshly eaten card is permitted unless house rule active"}
+{"kind":"gate","id":"g_wajib_turun_done","op":"check_wajib_turun","args":["$eaten_must_meld","off"],"tags":{"scope":"discard"},"desc":"Blocks discard while a mandatory dug/eaten target card remains unmelded"}
+{"kind":"gate","id":"g_no_ace_discard_before_seri","op":"check_no_ace_discard","args":["$seat_has_pure_seri","$selected_is_ace","off"],"tags":{"scope":"discard"},"desc":"Classic Rummy: Aces may be discarded before melding a Series"}
+{"kind":"gate","id":"g_hand_empty","op":"check_eq_zero","args":["$hand_len","E_HAND_NOT_EMPTY","Hand still holds cards"],"tags":{"scope":"router"},"desc":"Active seat emptied hand (round closed)"}
+{"kind":"gate","id":"g_turn_ended","op":"check_flag","args":["$turn_ended","E_TURN_OPEN","Active seat has not discarded yet"],"tags":{"scope":"router"},"desc":"Active seat finished turn by discarding"}
+{"kind":"gate","id":"g_stock_empty","op":"check_eq_zero","args":["$stock_len","E_STOCK_REMAINS","Stock still has cards"],"tags":{"scope":"router"},"desc":"Stock pile exhausted; score round and reshuffle next round"}
+{"kind":"tool","id":"t_commit_and_deal","op":"commit_and_deal","args":["$commit_sha256"],"tags":{"scope":"dealer"},"desc":"Commits SHA-256(seed:deck) and deals 7 cards (3-4P) or 10 cards (2P) + 1 discard upcard"}
+{"kind":"tool","id":"t_draw_stock","op":"draw_stock","args":[],"tags":{"scope":"draw"},"desc":"Draws 1 sealed card from Stock into active seat hand"}
+{"kind":"tool","id":"t_eat_discard","op":"eat_discard","args":["$pick_depth"],"tags":{"scope":"draw"},"desc":"Pulls top k cards from Discard and locks mandatory meld on buried/wajib target"}
+{"kind":"tool","id":"t_apply_meld","op":"apply_meld","args":["$scoring_mode"],"tags":{"scope":"meld"},"desc":"Places validated Set or Run onto shared table melds and credits active seat points"}
+{"kind":"tool","id":"t_apply_layoff","op":"apply_layoff","args":["$scoring_mode"],"tags":{"scope":"meld"},"desc":"Extends an open table meld with 1 card and credits active seat points"}
+{"kind":"tool","id":"t_apply_discard","op":"apply_discard","args":[],"tags":{"scope":"discard"},"desc":"Discards 1 selected card onto Discard pile and marks turn_ended=true"}
+{"kind":"tool","id":"t_advance_seat","op":"advance_seat","args":[],"tags":{"scope":"router"},"desc":"Advances turn clockwise to the next seat"}
+{"kind":"tool","id":"t_settle_round","op":"settle_round","args":["$scoring_mode"],"tags":{"scope":"dealer"},"desc":"Scores all seats, updates Race to 500, and reveals seed/deck for SHA-256 verification"}
+{"kind":"tool","id":"t_reset_round","op":"reset_round","args":[],"tags":{"scope":"setup"},"desc":"Clears table cards for next round shuffle"}
+{"kind":"edge","id":"e_deal","from":"ready","on":"deal","to":"draw_phase","priority":10,"gates":[],"effects":["t_commit_and_deal"],"desc":"Commit SHA-256 deck and deal starting hands"}
+{"kind":"edge","id":"e_draw_stock","from":"draw_phase","on":"draw_stock","to":"meld_phase","priority":20,"gates":["g_has_stock"],"effects":["t_draw_stock"],"desc":"Draw 1 card from Stock"}
+{"kind":"edge","id":"e_eat_discard","from":"draw_phase","on":"eat_discard","to":"meld_phase","priority":10,"gates":["g_has_discard","g_pick_depth_ok","g_no_middle_pick_eat","g_eat_seri_ok","g_dig_meldable","g_wajib_eat_meldable"],"effects":["t_eat_discard"],"desc":"Eat top card (or dig k cards deep when Strict Stack Dig is enabled)"}
+{"kind":"edge","id":"e_meld","from":"meld_phase","on":"meld","to":"turn_check","priority":30,"gates":["g_valid_meld","g_ace_run_ok","g_run_band_ok","g_dasar_seri_meld","g_meld_eaten_first","g_dig_two_in_hand","g_no_middle_pick_meld"],"effects":["t_apply_meld"],"desc":"Lay down selected Set (Tris/Four) or Run (Seri)"}
+{"kind":"edge","id":"e_layoff","from":"meld_phase","on":"layoff","to":"turn_check","priority":20,"gates":["g_layoff_band_ok","g_valid_layoff","g_dasar_seri_layoff","g_dig_no_layoff","g_layoff_eaten_first"],"effects":["t_apply_layoff"],"desc":"Lay off 1 selected card onto an open table meld"}
+{"kind":"edge","id":"e_discard","from":"meld_phase","on":"discard","to":"turn_check","priority":10,"gates":["g_valid_discard","g_no_rediscard","g_wajib_turun_done","g_no_ace_discard_before_seri"],"effects":["t_apply_discard"],"desc":"Discard 1 selected card to end turn (or close round)"}
+{"kind":"edge","id":"e_round_closed","from":"turn_check","on":"resolve_turn","to":"settled","priority":40,"gates":["g_hand_empty"],"effects":["t_settle_round"],"desc":"Active seat emptied hand; settle round and reveal SHA-256 proof"}
+{"kind":"edge","id":"e_stock_exhausted","from":"turn_check","on":"resolve_turn","to":"settled","priority":30,"gates":["g_turn_ended","g_stock_empty"],"effects":["t_settle_round"],"desc":"Stock exhausted after turn; score deadwood and prepare fresh shuffle"}
+{"kind":"edge","id":"e_next_seat","from":"turn_check","on":"resolve_turn","to":"draw_phase","priority":20,"gates":["g_turn_ended"],"effects":["t_advance_seat"],"desc":"Advance turn clockwise to the next seat"}
+{"kind":"edge","id":"e_continue_meld","from":"turn_check","on":"resolve_turn","to":"meld_phase","priority":10,"gates":[],"effects":[],"desc":"Hand still holds cards and turn remains open; continue meld_phase"}
+{"kind":"edge","id":"e_new_round","from":"settled","on":"new_round","to":"ready","priority":10,"gates":[],"effects":["t_reset_round"],"desc":"Prepare table for next round"}
+{"kind":"decision","id":"adr_rummy_01","title":"Worker-Isolated 3-Way FoW & Composable Remi Indonesia Overlays","reason":"Stock and opponent hands stay sealed inside dealer.worker.js with per-round SHA-256 commit-reveal, while Classic Rummy, Remi Indonesia (Series-first, 4A=Series, No Ace discard before Series, No Cross-Band, No Middle Pick, Wajib Turun), and Strict Stack Digging compose cleanly via OP_LOAD overlays.","ts":"2026-12-25","tags":{"scope":"demo"}}

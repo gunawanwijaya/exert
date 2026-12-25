@@ -1,0 +1,2 @@
+{"kind":"gate","id":"g_run_band_ok","override":true,"op":"check_run_band","args":["$selected_cross_band","no_cross"],"tags":{"scope":"meld"},"desc":"Remi Indonesia: Number runs (2-10) and Court runs (J-Q-K-A) cannot cross (9-10-J -> E_RUN_CROSS_BAND)"}
+{"kind":"gate","id":"g_layoff_band_ok","override":true,"op":"check_run_band","args":["$selected_layoff_cross_band","no_cross"],"tags":{"scope":"meld"},"desc":"Remi Indonesia: lay-offs cannot bridge 10 <-> J (E_RUN_CROSS_BAND)"}

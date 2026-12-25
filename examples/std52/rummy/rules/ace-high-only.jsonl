@@ -1,0 +1,1 @@
+{"kind":"gate","id":"g_ace_run_ok","override":true,"op":"check_ace_run","args":["$selected_has_ace_low","ace_high_only"],"tags":{"scope":"meld"},"desc":"Remi Indonesia: Q-K-A allowed; A-2-3 rejected with E_ACE_LOW_FORBIDDEN"}

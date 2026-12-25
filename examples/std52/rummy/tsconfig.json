@@ -1,0 +1,7 @@
+{
+  "extends": "../../../web/tsconfig.json",
+  "include": [
+    "./src/**/*.js",
+    "../kit/*.js"
+  ]
+}

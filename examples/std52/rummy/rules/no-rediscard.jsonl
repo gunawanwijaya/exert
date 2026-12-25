@@ -1,0 +1,1 @@
+{"kind":"gate","id":"g_no_rediscard","override":true,"op":"check_no_rediscard","args":["$selected_is_rediscard","$hand_len","on"],"tags":{"scope":"discard"},"desc":"No Rediscard: cannot immediately discard the exact top card just eaten from Discard (E_NO_REDISCARD)"}

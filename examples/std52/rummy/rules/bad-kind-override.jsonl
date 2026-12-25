@@ -1,0 +1,1 @@
+{"kind":"fact","id":"g_pick_depth_ok","override":true,"default":"always","desc":"Intentional cross-kind clash (gate -> fact) rejected fail-closed by E_OVERLAY_KIND"}

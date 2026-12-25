@@ -235,11 +235,11 @@ describe("examples/std52/blackjack Symmetric 4-Pod Compass + Deck Customizer + K
         // Deck Popover: switch to Crimson verso + Large size, verify Shoe scales 1:1, then restore M
         document.querySelector("[data-ref='deckToggleBtn']").click();
         await tick();
-        document.querySelector("[data-set-verso='obsidian']").click();
+        document.querySelector("[data-set-verso='amber']").click();
         await tick();
         const swatchEls = [...document.querySelectorAll(".verso-opt")];
         const swatchBgs = new Set(
-          swatchEls.map((el) => getComputedStyle(el.querySelector(".card-back")).backgroundImage),
+          swatchEls.map((el) => getComputedStyle(el.querySelector(".verso-frame")).backgroundImage),
         );
         const swatchSingleMotif = swatchEls.every(
           (el) => [...el.querySelectorAll(".vm")].filter((g) => getComputedStyle(g).display !== "none").length === 1,
@@ -262,10 +262,16 @@ describe("examples/std52/blackjack Symmetric 4-Pod Compass + Deck Customizer + K
         await tick(260);
 
         const hiddenHole = document.querySelectorAll("[data-ref='playDealer'] [data-card='hidden']").length;
-        const pipFields = [...document.querySelectorAll(".pip-field")];
-        const pipGridOk =
-          pipFields.length >= 2 &&
-          pipFields.every((pf) => pf.querySelectorAll(".pip").length === Number(pf.dataset.pips));
+        const svgFronts = [...document.querySelectorAll(".card-front[data-tier]")];
+        const svgCardsOk =
+          Boolean(document.getElementById("std52-sprite")) &&
+          svgFronts.length >= 2 &&
+          svgFronts.every(
+            (f) =>
+              f.querySelectorAll(".cf-idx svg use").length === 4 &&
+              Boolean(f.querySelector(".cf-hero-rank use")) &&
+              Boolean(f.querySelector(".cf-split-rank use")),
+          );
         const doubleDisabled = Boolean(document.querySelector("[data-play-action='double']")?.disabled);
         const noDoubleBorder = document.querySelectorAll("[data-seat-id='you'] .seat-hand.is-active-sub").length === 0;
         const actionBtns = [...document.querySelectorAll("[data-ref='playActions'] .play-act-btn")];
@@ -306,7 +312,7 @@ describe("examples/std52/blackjack Symmetric 4-Pod Compass + Deck Customizer + K
           idlePlaceholders, railOnRight, allPodsSameWidth, shoeMatchesDealer, compassDesktop,
           swatchesDistinct,
           versoApplied, largeScaled, hiddenHole,
-          pipGridOk, doubleDisabled, noDoubleBorder,
+          svgCardsOk, doubleDisabled, noDoubleBorder,
           equalActionHeights, noRawErrorCodes, oddsText, hintText,
           blockedKeyIgnored, settledProof, shoeAfter, ratioText, revealedCards, chip50Selected,
         };
@@ -324,12 +330,16 @@ describe("examples/std52/blackjack Symmetric 4-Pod Compass + Deck Customizer + K
       assert.equal(
         part1.swatchesDistinct,
         true,
-        "All 4 verso swatches must keep distinct colors & 1 motif even when Obsidian is active",
+        "All 4 verso swatches must keep distinct colors & 1 motif even when Amber is active",
       );
       assert.equal(part1.versoApplied, "crimson");
       assert.equal(part1.largeScaled, true);
       assert.equal(part1.hiddenHole, 1);
-      assert.equal(part1.pipGridOk, true, "2..10 cards must render authentic symmetric pip grids");
+      assert.equal(
+        part1.svgCardsOk,
+        true,
+        "Cards must render unified 17-symbol SVG sprite (dual corners + hero + split)",
+      );
       assert.equal(part1.doubleDisabled, true);
       assert.equal(
         part1.noDoubleBorder,

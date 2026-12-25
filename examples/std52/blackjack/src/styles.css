@@ -1992,18 +1992,8 @@ h2 {
     gap: 8px;
   }
 
-  /* Mobile bold Rank+Suit face across all table cards */
   .std52-felt::before {
     display: none;
-  }
-  .play-stage .play-card-row .card-corner,
-  .play-stage .play-card-row .pip-field,
-  .play-stage .play-card-row .card-center-suit,
-  .play-stage .play-card-row .court-frame {
-    display: none;
-  }
-  .play-stage .play-card-row .card-compact {
-    display: flex;
   }
 
   .play-act-btn {

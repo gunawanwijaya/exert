@@ -2,16 +2,42 @@
 import { lmn } from "lmnop/lmn";
 
 export const CARD_SIZES = /** @type {const} */ ([
-  { id: "s", label: "S", title: "Compact (Bold Rank + Suit)" },
-  { id: "m", label: "M", title: "Standard Table Size (Pip Grids)" },
-  { id: "l", label: "L", title: "Large Table Presence" },
+  { id: "s", label: "S", title: "Small (4.25rem)" },
+  { id: "m", label: "M", title: "Medium (5.25rem)" },
+  { id: "l", label: "L", title: "Large (6.5rem)" },
 ]);
 
 export const CARD_VERSOS = /** @type {const} */ ([
-  { id: "navy", label: "Royal Navy" },
+  { id: "navy", label: "Navy" },
   { id: "crimson", label: "Crimson" },
   { id: "emerald", label: "Emerald" },
-  { id: "obsidian", label: "Obsidian" },
+  { id: "amber", label: "Amber" },
+]);
+
+export const CARD_FACES = /** @type {const} */ ([
+  {
+    id: "corner",
+    label: "Corner",
+    title: "Dual TL+TR corners + lower squircle hero (overlap-safe)",
+  },
+  { id: "split", label: "Split", title: "Pure 5x4.5 Rank + 5x2.5 Suit split (safe gap)" },
+]);
+
+export const CARD_STOCKS = /** @type {const} */ ([
+  { id: "auto", label: "Auto", title: "Follow Light (Ivory) / Dark (Obsidian) theme" },
+  { id: "ivory", label: "Ivory", title: "Classic warm white stock" },
+  { id: "obsidian", label: "Obsidian", title: "Dark obsidian stock for OLED / night play" },
+]);
+
+export const DECK_COLOR_MODES = /** @type {const} */ ([
+  { id: "2", label: "2-Color", title: "Classic Red & Black/White" },
+  { id: "4", label: "4-Color", title: "Distinct color per suit" },
+]);
+
+export const THEME_MODES = /** @type {const} */ ([
+  { id: "light", label: "Light" },
+  { id: "system", label: "System" },
+  { id: "dark", label: "Dark" },
 ]);
 
 export const SUIT_SYMBOL = /** @type {Record<string, string>} */ ({
@@ -21,85 +47,202 @@ export const SUIT_SYMBOL = /** @type {Record<string, string>} */ ({
   C: "♣",
 });
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+const SPRITE_ID = "std52-sprite";
+
 /**
- * Authentic symmetric playing-card pip coordinates [x%, y%, inverted?] for ranks 2..10.
- * Placed inside .pip-field (clear of stacked vertical corner indices).
- * @type {Record<string, ReadonlyArray<readonly [number, number, boolean?]>>}
+ * 17-symbol screen-first geometric vector sprite (100x100 viewBox).
+ * All ranks share uniform visual weight & bounding box (condensed "10", zero system fonts).
+ * All 4 suits are single closed silhouettes so knockout strokes render cleanly without inner seams.
+ * @type {ReadonlyArray<readonly [string, string, string?]>}
  */
-const PIP_COORDS = {
-  2: [
-    [50, 14],
-    [50, 86, true],
+const SPRITE_PATHS = [
+  ["std52-r-A", "M41 12 H59 L86 88 H68 L62 70 H38 L32 88 H14 Z M42 56 H58 L50 28 Z", "evenodd"],
+  ["std52-r-K", "M20 12 H37 V43 L64 12 H85 L55 47 L87 88 H65 L43 58 L37 65 V88 H20 Z"],
+  [
+    "std52-r-Q",
+    "M50 12 C72 12 85 26 85 48 C85 60 80 70 72 76 L85 88 L73 96 L59 83 C56 84 53 84 50 84 C28 84 15 70 15 48 C15 26 28 12 50 12 Z M50 27 C37 27 32 36 32 48 C32 60 37 69 50 69 C63 69 68 60 68 48 C68 36 63 27 50 27 Z",
+    "evenodd",
   ],
-  3: [
-    [50, 14],
-    [50, 50],
-    [50, 86, true],
+  [
+    "std52-r-J",
+    "M55 12 H73 V59 C73 79 61 89 43 89 C27 89 17 80 15 65 L31 61 C32 69 36 74 44 74 C51 74 55 69 55 59 Z",
   ],
-  4: [
-    [22, 14],
-    [78, 14],
-    [22, 86, true],
-    [78, 86, true],
+  [
+    "std52-r-T",
+    "M10 26 L23 12 H36 V88 H20 V31 L10 38 Z M69 12 C86 12 94 25 94 50 C94 75 86 88 69 88 C52 88 44 75 44 50 C44 25 52 12 69 12 Z M69 26 C61 26 58 34 58 50 C58 66 61 74 69 74 C77 74 80 66 80 50 C80 34 77 26 69 26 Z",
+    "evenodd",
   ],
-  5: [
-    [22, 14],
-    [78, 14],
-    [50, 50],
-    [22, 86, true],
-    [78, 86, true],
+  [
+    "std52-r-2",
+    "M18 35 C18 19 31 12 50 12 C69 12 81 21 81 36 C81 48 74 56 59 65 L40 74 H82 V88 H18 V74 L48 56 C59 49 64 43 64 36 C64 29 58 25 49 25 C40 25 35 30 34 38 Z",
   ],
-  6: [
-    [22, 14],
-    [78, 14],
-    [22, 50],
-    [78, 50],
-    [22, 86, true],
-    [78, 86, true],
+  [
+    "std52-r-3",
+    "M19 31 C21 18 33 12 50 12 C68 12 80 20 80 33 C80 42 74 47 64 49 C76 51 83 58 83 68 C83 81 70 89 49 89 C31 89 19 82 17 69 L34 66 C35 72 41 75 50 75 C59 75 65 71 65 65 C65 59 59 55 48 55 H40 V43 H48 C58 43 63 39 63 34 C63 28 58 25 49 25 C41 25 36 28 35 34 Z",
   ],
-  7: [
-    [22, 14],
-    [78, 14],
-    [50, 32],
-    [22, 50],
-    [78, 50],
-    [22, 86, true],
-    [78, 86, true],
+  [
+    "std52-r-4",
+    "M55 12 H73 V59 H85 V73 H73 V88 H56 V73 H14 V59 L55 12 Z M56 32 L33 59 H56 Z",
+    "evenodd",
   ],
-  8: [
-    [22, 14],
-    [78, 14],
-    [50, 32],
-    [22, 50],
-    [78, 50],
-    [50, 68, true],
-    [22, 86, true],
-    [78, 86, true],
+  [
+    "std52-r-5",
+    "M23 12 H79 V26 H39 L37 42 C41 39 47 37 54 37 C72 37 83 47 83 62 C83 78 70 89 49 89 C32 89 20 82 17 69 L34 65 C36 72 41 75 49 75 C59 75 66 70 66 62 C66 54 59 49 49 49 C42 49 38 51 34 55 L20 51 Z",
   ],
-  9: [
-    [22, 12],
-    [78, 12],
-    [22, 37],
-    [78, 37],
-    [50, 50],
-    [22, 63, true],
-    [78, 63, true],
-    [22, 88, true],
-    [78, 88, true],
+  [
+    "std52-r-6",
+    "M66 28 C64 25 59 24 53 24 C40 24 35 34 34 45 C39 40 46 38 54 38 C72 38 83 48 83 63 C83 78 70 89 51 89 C29 89 17 75 17 52 C17 26 30 12 53 12 C68 12 78 18 81 26 Z M51 50 C42 50 36 55 36 63 C36 71 42 76 51 76 C60 76 66 71 66 63 C66 55 60 50 51 50 Z",
+    "evenodd",
   ],
-  T: [
-    [22, 12],
-    [78, 12],
-    [50, 25],
-    [22, 37],
-    [78, 37],
-    [22, 63, true],
-    [78, 63, true],
-    [50, 75, true],
-    [22, 88, true],
-    [78, 88, true],
+  ["std52-r-7", "M18 12 H83 V25 L49 88 H30 L63 27 H18 Z"],
+  [
+    "std52-r-8",
+    "M50 12 C69 12 80 20 80 32 C80 41 74 46 66 49 C76 52 83 58 83 68 C83 81 70 89 50 89 C30 89 17 81 17 68 C17 58 24 52 34 49 C26 46 20 41 20 32 C20 20 31 12 50 12 Z M50 24 C41 24 36 28 36 33 C36 39 41 43 50 43 C59 43 64 39 64 33 C64 28 59 24 50 24 Z M50 55 C40 55 34 60 34 66 C34 72 40 76 50 76 C60 76 66 72 66 66 C66 60 60 55 50 55 Z",
+    "evenodd",
   ],
-};
+  [
+    "std52-r-9",
+    "M34 72 C36 75 41 76 47 76 C60 76 65 66 66 55 C61 60 54 62 46 62 C28 62 17 52 17 37 C17 22 30 12 49 12 C71 12 83 25 83 48 C83 74 70 89 47 89 C32 89 22 83 19 74 Z M49 24 C40 24 34 29 34 37 C34 45 40 50 49 50 C58 50 64 45 64 37 C64 29 58 24 49 24 Z",
+    "evenodd",
+  ],
+  [
+    "std52-s-S",
+    "M50 8 C50 8 14 42 14 62 C14 75 24 82 35 82 C42 82 47 78 49 74 C48 82 44 88 34 92 H66 C56 88 52 82 51 74 C53 78 58 82 65 82 C76 82 86 75 86 62 C86 42 50 8 50 8 Z",
+  ],
+  [
+    "std52-s-H",
+    "M50 90 C50 90 12 63 12 37 C12 21 24 11 37 11 C44 11 48 15 50 20 C52 15 56 11 63 11 C76 11 88 21 88 37 C88 63 50 90 50 90 Z",
+  ],
+  ["std52-s-D", "M50 8 L86 50 L50 92 L14 50 Z"],
+  [
+    "std52-s-C",
+    "M50 11 C61 11 69 20 69 30 C69 35 67 39 64 42 C66 41 69 40 72 40 C82 40 90 48 90 58 C90 68 82 76 72 76 C64 76 58 72 55 66 C54 77 58 86 67 92 H33 C42 86 46 77 45 66 C42 72 36 76 28 76 C18 76 10 68 10 58 C10 48 18 40 28 40 C31 40 34 41 36 42 C33 39 31 35 31 30 C31 20 39 11 50 11 Z",
+  ],
+];
+
+/** Lazily inject the shared 17-symbol SVG sprite once into document.body. */
+export function ensureCardSprite() {
+  if (typeof document === "undefined" || !document.body) return;
+  if (document.getElementById(SPRITE_ID)) return;
+
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.id = SPRITE_ID;
+  svg.setAttribute("aria-hidden", "true");
+  svg.style.cssText = "position:absolute;width:0;height:0;overflow:hidden;pointer-events:none;";
+
+  for (const [id, d, fillRule] of SPRITE_PATHS) {
+    const sym = document.createElementNS(SVG_NS, "symbol");
+    sym.id = id;
+    sym.setAttribute("viewBox", "0 0 100 100");
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", d);
+    if (fillRule) path.setAttribute("fill-rule", fillRule);
+    sym.appendChild(path);
+    svg.appendChild(sym);
+  }
+  document.body.prepend(svg);
+}
+
+/**
+ * Create a namespaced SVG <use> glyph referencing the shared sprite.
+ * @param {string} symbolId
+ * @param {string} cls
+ */
+function svgGlyph(symbolId, cls) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 100 100");
+  svg.setAttribute("class", cls);
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS(SVG_NS, "use");
+  use.setAttribute("href", `#${symbolId}`);
+  svg.appendChild(use);
+  return svg;
+}
+
+/**
+ * Resolve & apply theme, card stock, card face, verso, and deck color attributes on :root.
+ * @param {{
+ *   themeMode?: "light" | "system" | "dark",
+ *   cardStock?: "auto" | "ivory" | "obsidian",
+ *   cardFace?: "corner" | "split",
+ *   cardVerso?: "navy" | "crimson" | "emerald" | "amber",
+ *   deckColors?: "2" | "4",
+ * }} opts
+ * @returns {{ resolvedTheme: "light" | "dark", resolvedStock: "ivory" | "obsidian" }}
+ */
+export function applyDeckAttrs(opts) {
+  const prefersDark =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-color-scheme: dark)").matches;
+
+  const themeMode = opts.themeMode ?? "dark";
+  /** @type {"light" | "dark"} */
+  const resolvedTheme = themeMode === "system" ? (prefersDark ? "dark" : "light") : themeMode;
+
+  const stockMode = opts.cardStock ?? "auto";
+  /** @type {"ivory" | "obsidian"} */
+  const resolvedStock =
+    stockMode === "auto" ? (resolvedTheme === "dark" ? "obsidian" : "ivory") : stockMode;
+
+  if (typeof document !== "undefined") {
+    const el = document.documentElement;
+    el.setAttribute("data-theme", resolvedTheme);
+    el.setAttribute("data-card-stock", resolvedStock);
+    if (opts.cardFace) el.setAttribute("data-card-face", opts.cardFace);
+    if (opts.cardVerso) el.setAttribute("data-card-verso", opts.cardVerso);
+    if (opts.deckColors) el.setAttribute("data-deck-colors", opts.deckColors);
+  }
+
+  return { resolvedTheme, resolvedStock };
+}
+
+/**
+ * @param {string} [storageKey]
+ * @returns {{
+ *   themeMode?: "light" | "system" | "dark",
+ *   cardStock?: "auto" | "ivory" | "obsidian",
+ *   cardFace?: "corner" | "split",
+ *   deckColors?: "2" | "4",
+ * } | null}
+ */
+export function loadDeckPrefs(storageKey = "std52_deck_prefs_v1") {
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * @param {{
+ *   themeMode: "light" | "system" | "dark",
+ *   cardStock: "auto" | "ivory" | "obsidian",
+ *   cardFace: "corner" | "split",
+ *   deckColors: "2" | "4",
+ * }} prefs
+ * @param {string} [storageKey]
+ */
+export function saveDeckPrefs(prefs, storageKey = "std52_deck_prefs_v1") {
+  try {
+    window.localStorage.setItem(storageKey, JSON.stringify(prefs));
+  } catch {
+    // ignore storage quota / private mode
+  }
+}
+
+/** @param {string} [storageKey] */
+export function clearDeckPrefs(storageKey = "std52_deck_prefs_v1") {
+  try {
+    window.localStorage.removeItem(storageKey);
+  } catch {
+    // ignore
+  }
+}
 
 /** Multi-motif SVG emblem switched cleanly via :root[data-card-verso] or [data-verso-preview]. */
 export function versoMotifSvg() {
@@ -107,7 +250,6 @@ export function versoMotifSvg() {
     "svg",
     { viewBox: "0 0 32 32", class: "verso-motif-svg", fill: "none", "aria-hidden": "true" },
     [
-      // 1. Royal Navy: 8-point compass star
       lmn("g", { class: "vm vm-navy" }, [
         lmn("polygon", {
           points: "23.4,8.6 18.4,16 23.4,23.4 16,18.4 8.6,23.4 13.6,16 8.6,8.6 16,13.6",
@@ -122,7 +264,6 @@ export function versoMotifSvg() {
         }),
         lmn("circle", { cx: 16, cy: 16, r: 2.1, fill: "#132647" }),
       ]),
-      // 2. Crimson: Double-diamond gold crest
       lmn("g", { class: "vm vm-crimson" }, [
         lmn("polygon", {
           points: "16,3 28,16 16,29 4,16",
@@ -138,7 +279,6 @@ export function versoMotifSvg() {
         }),
         lmn("polygon", { points: "16,12 19.5,16 16,20 12.5,16", fill: "#5c111e" }),
       ]),
-      // 3. Emerald: Ivory compass rosette
       lmn("g", { class: "vm vm-emerald" }, [
         lmn("circle", {
           cx: 16,
@@ -152,91 +292,46 @@ export function versoMotifSvg() {
         lmn("path", { d: "M16 4v24M4 16h24", stroke: "#e2f1e8", "stroke-width": 1.1 }),
         lmn("circle", { cx: 16, cy: 16, r: 2.6, fill: "#e5c165" }),
       ]),
-      // 4. Obsidian: Geometric octagon medallion
-      lmn("g", { class: "vm vm-obsidian" }, [
+      lmn("g", { class: "vm vm-amber" }, [
         lmn("polygon", {
           points: "11,4 21,4 28,11 28,21 21,28 11,28 4,21 4,11",
-          stroke: "#e5c165",
-          "stroke-width": 1.3,
-          fill: "rgba(229, 193, 101, 0.1)",
+          stroke: "#fff4d2",
+          "stroke-width": 1.35,
+          fill: "rgba(255, 244, 210, 0.14)",
         }),
         lmn("polygon", {
           points: "16,8 24,16 16,24 8,16",
-          stroke: "#e5c165",
-          "stroke-width": 1.2,
+          stroke: "#fff4d2",
+          "stroke-width": 1.25,
+          fill: "rgba(255, 244, 210, 0.22)",
         }),
-        lmn("circle", { cx: 16, cy: 16, r: 2.4, fill: "#e5c165" }),
+        lmn("circle", { cx: 16, cy: 16, r: 2.5, fill: "#fff4d2" }),
       ]),
     ],
   );
 }
 
-/** Crisp heraldic inline SVG for Court Cards (J = Shield, Q = Coronet, K = Royal Crown). @param {string} rank */
-function courtEmblemSvg(rank) {
-  const props = { viewBox: "0 0 28 28", class: "court-svg", fill: "none", "aria-hidden": "true" };
-  if (rank === "K") {
-    return lmn("svg", props, [
-      lmn("path", {
-        d: "M4 20L6 9l5 5 3-7 3 7 5-5 2 11H4z",
-        fill: "currentColor",
-        stroke: "#b8891e",
-        "stroke-width": 1.3,
-        "stroke-linejoin": "round",
-      }),
-      lmn("rect", { x: 4.5, y: 21, width: 19, height: 2.6, rx: 1, fill: "#b8891e" }),
-      lmn("circle", { cx: 14, cy: 5.5, r: 1.5, fill: "#b8891e" }),
-    ]);
-  }
-  if (rank === "Q") {
-    return lmn("svg", props, [
-      lmn("path", {
-        d: "M14 4.5c2.3 3.2 2.3 6.8 0 10-2.3-3.2-2.3-6.8 0-10z",
-        fill: "currentColor",
-      }),
-      lmn("path", {
-        d: "M14 14.5c-3.5-4.5-8.5-3.5-8.5.5 0 2.5 2.4 4 5.5 3.5M14 14.5c3.5-4.5 8.5-3.5 8.5.5 0 2.5-2.4 4-5.5 3.5",
-        stroke: "currentColor",
-        "stroke-width": 2,
-        "stroke-linecap": "round",
-      }),
-      lmn("rect", { x: 7, y: 19, width: 14, height: 2.6, rx: 1.2, fill: "#b8891e" }),
-      lmn("path", {
-        d: "M14 21.5v3",
-        stroke: "#b8891e",
-        "stroke-width": 2,
-        "stroke-linecap": "round",
-      }),
-    ]);
-  }
-  return lmn("svg", props, [
-    lmn("path", {
-      d: "M14 4l8 3v6.5c0 4.6-3.2 8.2-8 10-4.8-1.8-8-5.4-8-10V7l8-3z",
-      fill: "rgba(184, 137, 30, 0.16)",
-      stroke: "currentColor",
-      "stroke-width": 1.7,
-      "stroke-linejoin": "round",
-    }),
-    lmn("path", { d: "M14 6.5v14M8.5 12h11", stroke: "#b8891e", "stroke-width": 1.5 }),
-  ]);
-}
-
 /**
- * Populate front-face content on a 3D flippable playing card:
- * - Vertical stacked corner indices (rank above suit).
- * - Authentic symmetric pip grids for 2..10, oversized Ace pip, two-tone framed Court Cards (J/Q/K).
- * - Compact Rank+Suit face shown automatically on Mobile, Split, Mini cards, and Desktop Size S.
+ * Populate unified screen-first SVG card front (both Corner+Hero and Split faces).
+ * Switched live via :root[data-card-face="corner"|"split"] with zero DOM rebuild.
  * @param {HTMLElement} frontEl
  * @param {string} code
  */
 export function paintCardFront(frontEl, code) {
+  ensureCardSprite();
+
   const rawRank = code[0] ?? "A";
-  const rank = rawRank === "T" ? "10" : rawRank;
   const suitKey = code[1] ?? "S";
-  const sym = SUIT_SYMBOL[suitKey] ?? suitKey;
+  const rankId = `std52-r-${rawRank}`;
+  const suitId = `std52-s-${suitKey}`;
   const isRed = suitKey === "H" || suitKey === "D";
   const isCourt = rawRank === "J" || rawRank === "Q" || rawRank === "K";
   const isAce = rawRank === "A";
+  const tier = isAce ? "ace" : isCourt ? "court" : "num";
 
+  frontEl.dataset.suit = suitKey;
+  frontEl.dataset.rank = rawRank;
+  frontEl.dataset.tier = tier;
   frontEl.className = [
     "card-face card-front",
     isRed ? "is-red" : "is-blk",
@@ -246,56 +341,32 @@ export function paintCardFront(frontEl, code) {
     .filter(Boolean)
     .join(" ");
 
-  const corner = (/** @type {boolean} */ br) =>
-    lmn("span", { class: `card-corner ${br ? "is-br" : ""}` }, [
-      lmn("span", { class: "cc-r" }, rank),
-      lmn("span", { class: "cc-s" }, sym),
+  const cornerIdx = (/** @type {string} */ sideCls) =>
+    lmn("span", { class: `cf-idx ${sideCls}` }, [
+      svgGlyph(rankId, "cf-r-svg"),
+      svgGlyph(suitId, "cf-s-svg"),
     ]);
 
-  let centerArt;
-  if (isCourt) {
-    centerArt = lmn("div", { class: "court-frame" }, [
-      courtEmblemSvg(rawRank),
-      lmn("span", { class: "court-pip" }, sym),
-    ]);
-  } else if (isAce) {
-    centerArt = lmn("span", { class: "card-center-suit is-ace-pip" }, sym);
-  } else {
-    const coords = PIP_COORDS[rawRank];
-    if (coords) {
-      const isDense = rawRank === "9" || rawRank === "T";
-      centerArt = lmn(
-        "div",
-        { class: `pip-field ${isDense ? "is-dense" : ""}`, "data-pips": String(coords.length) },
-        coords.map(([x, y, inv]) =>
-          lmn(
-            "span",
-            {
-              class: `pip ${inv ? "is-inv" : ""}`,
-              style: `left:${x}%;top:${y}%`,
-            },
-            sym,
-          ),
-        ),
-      );
-    } else {
-      centerArt = lmn("span", { class: "card-center-suit" }, sym);
-    }
-  }
-
-  frontEl.replaceChildren(
-    corner(false),
-    centerArt,
-    corner(true),
-    lmn("span", { class: `card-compact ${isCourt ? "is-court-compact" : ""}` }, [
-      lmn("span", { class: "cc-rank" }, rank),
-      lmn("span", { class: "cc-suit" }, sym),
+  const cornerHeroFace = lmn("div", { class: "cf-corner-face" }, [
+    lmn("div", { class: "cf-top-row" }, [cornerIdx("is-tl"), cornerIdx("is-tr")]),
+    lmn("div", { class: "cf-hero-box" }, [
+      svgGlyph(suitId, "cf-hero-suit"),
+      svgGlyph(rankId, "cf-hero-rank"),
     ]),
-  );
+  ]);
+
+  const splitFace = lmn("div", { class: "cf-split-face" }, [
+    lmn("div", { class: "cf-split-frame" }, [
+      lmn("div", { class: "cf-split-top" }, [svgGlyph(rankId, "cf-split-rank")]),
+      lmn("div", { class: "cf-split-bot" }, [svgGlyph(suitId, "cf-split-suit")]),
+    ]),
+  ]);
+
+  frontEl.replaceChildren(cornerHeroFace, splitFace);
 }
 
 /**
- * Render refined card-back (verso).
+ * Render stock-aware card-back (verso).
  * @param {boolean} showFowTag
  */
 export function createVersoFace(showFowTag) {
@@ -347,8 +418,6 @@ export function renderEmptyPlaceholders(size, count = 2) {
 
 /**
  * Zero-flash synchronous FLIP Deck -> Land -> Flip via Web Animations API.
- * Starts synchronously before first paint (never flashes at landing slot),
- * auto-cleans on finish (never replays on DOM updates), and flips strictly in `anim.onfinish`.
  * @param {HTMLElement} cardEl
  * @param {HTMLElement} originEl
  * @param {{ delayMs: number, revealOnLand: boolean, reducedMotion: boolean }} opts
@@ -509,35 +578,109 @@ export function renderStaticMiniCard(code) {
 }
 
 /**
- * Render the Deck Appearance popover body (Desktop S/M/L + 4 Verso swatches).
+ * Render inline titled Deck Appearance controls (Size, Stock, Face, Colors, Back).
+ * Shared by Rummy's expanded ☰ Menu and Blackjack's Deck Popover.
  * @param {{
  *   cardSize: "s" | "m" | "l",
- *   cardVerso: "navy" | "crimson" | "emerald" | "obsidian",
+ *   cardVerso: "navy" | "crimson" | "emerald" | "amber",
+ *   cardStock?: "auto" | "ivory" | "obsidian",
+ *   cardFace?: "corner" | "split",
+ *   deckColors?: "2" | "4",
  *   onSize: (sz: "s" | "m" | "l") => void,
- *   onVerso: (v: "navy" | "crimson" | "emerald" | "obsidian") => void,
- *   onClose: () => void,
+ *   onVerso: (v: "navy" | "crimson" | "emerald" | "amber") => void,
+ *   onStock?: (s: "auto" | "ivory" | "obsidian") => void,
+ *   onFace?: (f: "corner" | "split") => void,
+ *   onColors?: (c: "2" | "4") => void,
  * }} cfg
  */
-export function renderDeckPopoverBody(cfg) {
-  return [
-    lmn("div", { class: "pop-head" }, [
-      lmn("strong", {}, "Deck Appearance"),
-      lmn(
-        "button",
-        {
-          type: "button",
-          class: "pop-close",
-          "aria-label": "Close deck menu",
-          do: ({ on }) => on("click", cfg.onClose),
-        },
-        "×",
-      ),
-    ]),
-    lmn("div", { class: "deck-size-sec", "data-ref": "deckSizeSec" }, [
-      lmn("div", { class: "sec-label" }, "Card Size (Desktop)"),
+export function renderDeckControls(cfg) {
+  /** @type {HTMLElement[]} */
+  const rows = [];
+
+  if (cfg.onStock) {
+    const onStock = cfg.onStock;
+    rows.push(
+      lmn("div", { class: "deck-ctrl-row" }, [
+        lmn("span", { class: "deck-ctrl-lbl" }, "Card"),
+        lmn(
+          "div",
+          { class: "seg-group deck-seg-ctrl" },
+          CARD_STOCKS.map((st) =>
+            lmn(
+              "button",
+              {
+                type: "button",
+                class: `seg-btn ${(cfg.cardStock ?? "auto") === st.id ? "is-active" : ""}`,
+                "data-set-stock": st.id,
+                title: st.title,
+                do: ({ on }) => on("click", () => onStock(st.id)),
+              },
+              st.label,
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+
+  if (cfg.onFace) {
+    const onFace = cfg.onFace;
+    rows.push(
+      lmn("div", { class: "deck-ctrl-row" }, [
+        lmn("span", { class: "deck-ctrl-lbl" }, "Face"),
+        lmn(
+          "div",
+          { class: "seg-group deck-seg-ctrl" },
+          CARD_FACES.map((fc) =>
+            lmn(
+              "button",
+              {
+                type: "button",
+                class: `seg-btn ${(cfg.cardFace ?? "corner") === fc.id ? "is-active" : ""}`,
+                "data-set-face": fc.id,
+                title: fc.title,
+                do: ({ on }) => on("click", () => onFace(fc.id)),
+              },
+              fc.label,
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+
+  if (cfg.onColors) {
+    const onColors = cfg.onColors;
+    rows.push(
+      lmn("div", { class: "deck-ctrl-row" }, [
+        lmn("span", { class: "deck-ctrl-lbl" }, "Colors"),
+        lmn(
+          "div",
+          { class: "seg-group deck-seg-ctrl" },
+          DECK_COLOR_MODES.map((cm) =>
+            lmn(
+              "button",
+              {
+                type: "button",
+                class: `seg-btn ${(cfg.deckColors ?? "2") === cm.id ? "is-active" : ""}`,
+                "data-set-colors": cm.id,
+                title: cm.title,
+                do: ({ on }) => on("click", () => onColors(cm.id)),
+              },
+              cm.label,
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+
+  rows.push(
+    lmn("div", { class: "deck-ctrl-row deck-size-sec", "data-ref": "deckSizeSec" }, [
+      lmn("span", { class: "deck-ctrl-lbl" }, "Size"),
       lmn(
         "div",
-        { class: "seg-group deck-size-group" },
+        { class: "seg-group deck-seg-ctrl deck-size-group" },
         CARD_SIZES.map((sz) =>
           lmn(
             "button",
@@ -553,8 +696,11 @@ export function renderDeckPopoverBody(cfg) {
         ),
       ),
     ]),
+  );
+
+  rows.push(
     lmn("div", { class: "deck-verso-sec" }, [
-      lmn("div", { class: "sec-label" }, "Card Back (Verso)"),
+      lmn("div", { class: "deck-ctrl-lbl" }, "Back"),
       lmn(
         "div",
         { class: "verso-grid" },
@@ -576,5 +722,42 @@ export function renderDeckPopoverBody(cfg) {
         ),
       ),
     ]),
+  );
+
+  return rows;
+}
+
+/**
+ * Render the Deck Appearance popover body (kept for Blackjack compatibility).
+ * @param {{
+ *   cardSize: "s" | "m" | "l",
+ *   cardVerso: "navy" | "crimson" | "emerald" | "amber",
+ *   cardStock?: "auto" | "ivory" | "obsidian",
+ *   cardFace?: "corner" | "split",
+ *   deckColors?: "2" | "4",
+ *   onSize: (sz: "s" | "m" | "l") => void,
+ *   onVerso: (v: "navy" | "crimson" | "emerald" | "amber") => void,
+ *   onStock?: (s: "auto" | "ivory" | "obsidian") => void,
+ *   onFace?: (f: "corner" | "split") => void,
+ *   onColors?: (c: "2" | "4") => void,
+ *   onClose: () => void,
+ * }} cfg
+ */
+export function renderDeckPopoverBody(cfg) {
+  return [
+    lmn("div", { class: "pop-head" }, [
+      lmn("strong", {}, "Deck Appearance"),
+      lmn(
+        "button",
+        {
+          type: "button",
+          class: "pop-close",
+          "aria-label": "Close deck menu",
+          do: ({ on }) => on("click", cfg.onClose),
+        },
+        "×",
+      ),
+    ]),
+    ...renderDeckControls(cfg),
   ];
 }

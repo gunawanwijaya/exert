@@ -1,0 +1,3 @@
+{"kind":"fact","id":"wajib_turun_active","override":true,"default":true,"desc":"Marks Wajib Turun active for opening-Series eat gate"}
+{"kind":"gate","id":"g_wajib_eat_meldable","override":true,"op":"check_wajib_eat","args":["$pick_depth","$can_meld_hand_only","$can_layoff_top","on"],"tags":{"scope":"draw"},"desc":"Wajib Turun: eating from Discard requires immediately melding or laying off the eaten card"}
+{"kind":"gate","id":"g_wajib_turun_done","override":true,"op":"check_wajib_turun","args":["$eaten_must_meld","on"],"tags":{"scope":"discard"},"desc":"Wajib Turun: blocks discard until eaten card hits the table (E_MUST_MELD_EATEN)"}

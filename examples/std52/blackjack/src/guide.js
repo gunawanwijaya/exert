@@ -88,9 +88,11 @@ export function loadPersistedState() {
       cardVerso:
         parsed.cardVerso === "crimson" ||
         parsed.cardVerso === "emerald" ||
-        parsed.cardVerso === "obsidian"
-          ? /** @type {"crimson" | "emerald" | "obsidian"} */ (parsed.cardVerso)
-          : /** @type {"navy"} */ ("navy"),
+        parsed.cardVerso === "amber"
+          ? /** @type {"crimson" | "emerald" | "amber"} */ (parsed.cardVerso)
+          : parsed.cardVerso === "obsidian"
+            ? /** @type {"amber"} */ ("amber")
+            : /** @type {"navy"} */ ("navy"),
       uiMode:
         parsed.uiMode === "engine"
           ? /** @type {"engine"} */ ("engine")

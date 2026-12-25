@@ -1,0 +1,1 @@
+{"kind":"fact","id":"scoring_mode","override":true,"default":"indo","desc":"Remi Indonesia scoring: 2-10=5, J/Q/K=10, A=15, melded (+) minus deadwood (-), closing bonus +50/+100/+150"}
