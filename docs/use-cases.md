@@ -1,6 +1,6 @@
 # Exert Use Cases: Mainstream to Niche
 
-Practical architecture catalog showing how **`exert v0.8.0`** applies one deterministic DAG + two-phase FSA kernel (`{"data": ...}` XOR `{"errors": [...]}`) across everyday CI pipelines, AI agent guardrails, backend microservices, edge Workers, and `#![no_std]` embedded targets.
+Practical architecture catalog showing how **`exert`** applies one deterministic DAG + two-phase FSA kernel (`{"data": ...}` XOR `{"errors": [...]}`) across everyday CI pipelines, AI agent guardrails, backend microservices, edge Workers, and `#![no_std]` embedded targets.
 
 For step-by-step flag and API syntax, pair these patterns with [`docs/integration.md`](./integration.md), [`docs/provisioning.md`](./provisioning.md), and [`docs/law-engine.md`](./law-engine.md).
 

@@ -1560,7 +1560,11 @@ async function boot() {
   try {
     const fileList = ["base.jsonl", ...OVERLAY_CATALOG.map((o) => o.file)];
     const [wasm, fetchedRules] = await Promise.all([
-      loadExertWasm(["../../exert.wasm", "./exert.wasm"]),
+      loadExertWasm(
+        document.getElementById("app")?.dataset.wasmUrl?.trim()
+          ? [document.getElementById("app")?.dataset.wasmUrl?.trim() ?? "../../exert.wasm"]
+          : ["../../exert.wasm", "../exert.wasm", "./exert.wasm"],
+      ),
       Promise.all(
         fileList.map(async (name) => {
           const res = await fetch(`./rules/${name}`);

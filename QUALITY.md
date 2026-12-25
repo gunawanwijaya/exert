@@ -60,8 +60,8 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- bench-size.md -->
 | Artifact | Raw Size | Gzip (L9) | Budget |
 | :--- | ---: | ---: | ---: |
-| `exert` (release CLI) | **`1,411,400 B`** | `662,029 B` | `<= 2,000,000 B` |
-| `exert.wasm` (`wasm32` `ffi`) | **`398,328 B`** | `133,339 B` | `<= 450,000 B` |
+| `exert` (release CLI) | **`1,411,400 B`** | `661,965 B` | `<= 2,000,000 B` |
+| `exert.wasm` (`wasm32` `ffi`) | **`398,336 B`** | `133,431 B` | `<= 450,000 B` |
 | `admin.min.html` (`web/admin/` + `lmnop@0.6.1`) | **`245,532 B`** | `82,160 B` | `<= 262,144 B` |
 <!-- /bench-size.md -->
 
@@ -70,9 +70,9 @@ Auto-synced from `target/.cache/exert/fragments/*.md` via `make sync` and verifi
 <!-- bench-exert-core.md -->
 | Workload | Throughput | Elapsed | Detail |
 | :--- | ---: | ---: | :--- |
-| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `144 runs/s` | `346.48 ms` | `fp=5bcdb061` |
-| 2. Two-phase FSA step (2000 transitions) | `46,394 steps/s` | `43.11 ms` | `gates+effects=2` |
-| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `64 queries/s` | `3147.23 ms` | `SmallBitSet` |
+| 1. Parse + tag-bitset + Kahn validate (401 nodes x 50) | `170 runs/s` | `294.85 ms` | `fp=5bcdb061` |
+| 2. Two-phase FSA step (2000 transitions) | `55,053 steps/s` | `36.33 ms` | `gates+effects=2` |
+| 3. Tag-bitset + 1-hop query (200 queries / 401 nodes) | `70 queries/s` | `2857.73 ms` | `SmallBitSet` |
 <!-- /bench-exert-core.md -->
 
 ## 4. Core Unit, Fuzz & Concurrency Matrix (`unit-exert-core.md`)

@@ -1,6 +1,6 @@
 # `examples/std52/blackjack` — Provably-Fair Casino Blackjack (Web Worker `exert.wasm`)
 
-Interactive static web application powered by the unmodified **`exert v0.8.0` `exert.wasm`** running inside an isolated **`dealer.worker.js`** Web Worker and **`lmnop@0.6.1`** (`lmn`, `op`, `layar`, `davis/vis/graph`).
+Interactive static web application powered by the unmodified **`exert.wasm`** running inside an isolated **`dealer.worker.js`** Web Worker and **`lmnop@0.6.1`** (`lmn`, `op`, `layar`, `davis/vis/graph`).
 
 ## What It Demonstrates
 
@@ -22,7 +22,7 @@ node examples/std52/blackjack/run.mjs
 # 3. Run fail-closed headless Chromium CDP test (real Web Worker)
 node --test examples/std52/blackjack/cdp.test.mjs
 
-# 4. Serve locally (mirrors gunawan.wijaya.cc/exert/examples/std52/blackjack/)
+# 4. Serve local bundle
 python3 -m http.server 8080 --directory target/.cache/exert/bundle
 # Open [http://127.0.0.1:8080/examples/std52/blackjack/](http://127.0.0.1:8080/examples/std52/blackjack/)
 ```

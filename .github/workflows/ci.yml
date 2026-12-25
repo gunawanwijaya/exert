@@ -79,6 +79,13 @@ jobs:
           cargo run --quiet --manifest-path examples/rust-lib/Cargo.toml
           node examples/wasm-node/run.mjs
           ./examples/mcp-serve/run.sh ./target/release-fast/exert --smoke
+          node examples/crm/run.mjs
+          node --test examples/crm/cdp.test.mjs
+          node examples/std52/rummy/run.mjs
+          node --test examples/std52/rummy/cdp.test.mjs
+          node examples/std52/blackjack/run.mjs
+          node --test examples/std52/blackjack/cdp.test.mjs
+          ./target/.cache/exert/bin/tool ui --demos-archive target/.cache/exert/exert-demos.tar.gz
 
       - name: Verify crates.io library package
         run: cargo publish --dry-run --locked

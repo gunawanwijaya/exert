@@ -1,6 +1,6 @@
 # `examples/crm` — Quote-to-Cash Deal-Desk & AI SDR Guardrail (Pure `exert.wasm`)
 
-Interactive static web application powered by the unmodified **`exert v0.8.0` `exert.wasm`** binary (`--no-default-features --features ffi`, zero Rust wrapper) and **`lmnop@0.6.1`** (`lmn`, `op`, `layar`, `davis/vis/graph`).
+Interactive static web application powered by the unmodified **`exert.wasm`** binary (`--no-default-features --features ffi`, zero Rust wrapper) and **`lmnop@0.6.1`** (`lmn`, `op`, `layar`, `davis/vis/graph`).
 
 ## What It Demonstrates
 
@@ -22,9 +22,9 @@ node examples/crm/run.mjs
 # 3. Run fail-closed headless Chromium CDP verification
 node --test examples/crm/cdp.test.mjs
 
-# 4. Serve locally (mirrors gunawan.wijaya.cc/exert/examples/crm/)
+# 4. Serve local bundle
 python3 -m http.server 8080 --directory target/.cache/exert/bundle
 # Open [http://127.0.0.1:8080/examples/crm/](http://127.0.0.1:8080/examples/crm/)
 ```
 
-To deploy to a static host (e.g., `gunawan.wijaya.cc/exert/`), publish `target/.cache/exert/bundle/exert.wasm` alongside `target/.cache/exert/bundle/examples/crm/` (excluding the native `exert` ELF binary).
+For public static hosting (`gunawan.wijaya.cc/exert/crm/`), `exert-demos.tar.gz` stages `crm/` with `data-wasm-url="../exert.wasm?v=..."` sharing `/exert/exert.wasm`.

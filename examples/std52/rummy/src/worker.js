@@ -33,7 +33,11 @@ workerScope.onmessage = async (/** @type {MessageEvent} */ ev) => {
     if (msg.type === "init") {
       const fileList = ["base.jsonl", ...OVERLAY_CATALOG.map((o) => o.file)];
       const [wasm, fetchedRules] = await Promise.all([
-        loadExertWasm(["../../../exert.wasm", "./exert.wasm"]),
+        loadExertWasm(
+          typeof msg.wasmUrl === "string" && msg.wasmUrl.length > 0
+            ? [msg.wasmUrl]
+            : ["../../../exert.wasm", "../exert.wasm", "./exert.wasm"],
+        ),
         Promise.all(
           fileList.map(async (name) => {
             const res = await fetch(`./rules/${name}`);

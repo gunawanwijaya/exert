@@ -1,6 +1,6 @@
 # Integration Guide
 
-End-to-end recipes for embedding and connecting `exert v0.8.0` across all four runtime surfaces. Every pattern below is backed by runnable code in [`examples/`](../examples/README.md).
+End-to-end recipes for embedding and connecting `exert` across all four runtime surfaces. Every pattern below is backed by runnable code in [`examples/`](../examples/README.md).
 
 ---
 

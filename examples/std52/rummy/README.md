@@ -1,4 +1,4 @@
-# `examples/std52/rummy/` — Classic Rummy & *Remi Indonesia* (`exert.wasm` + Worker FoW)
+# `examples/std52/rummy/` — Classic Rummy & *Remi Indonesia* (Web Worker `exert.wasm`)
 
 Zero-dependency 52-card (`std52`) Rummy & Indonesian *Remi* showcase powered by `exert.wasm` inside an isolated Web Worker (`dealer.worker.js`) and `lmnop@0.6.1`.
 
@@ -21,3 +21,5 @@ make size
 node examples/std52/rummy/run.mjs
 node --test examples/std52/rummy/cdp.test.mjs
 ```
+
+For public static hosting (`gunawan.wijaya.cc/exert/rummy/`), `exert-demos.tar.gz` stages `rummy/` (`index.html`, `dealer.worker.js`, `rules/*.jsonl`) sharing `/exert/exert.wasm`.

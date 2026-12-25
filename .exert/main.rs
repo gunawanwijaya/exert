@@ -1,4 +1,4 @@
-//! Unified modular dev/CI automation tool for exert v0.8.0.
+//! Unified modular dev/CI automation tool for exert.
 
 mod actions;
 mod checks;
@@ -13,7 +13,7 @@ use crate::checks::cmd_hooks;
 use crate::cmd::{cmd_build, cmd_check, cmd_clean, cmd_purge, cmd_test};
 use crate::cov::cmd_cov;
 use crate::docs::cmd_sync;
-use crate::size::{build_ui_bundle, cmd_size};
+use crate::size::{build_ui_bundle, cmd_size, pack_public_demos_archive};
 use crate::util::{DEFAULT_BUNDLE_DIR, exit_from, flag_val};
 use std::env;
 use std::path::Path;
@@ -31,9 +31,16 @@ fn main() -> ExitCode {
         Some("purge") => cmd_purge(),
         Some("ui") => {
             let dir = flag_val(&args[1..], "--bundle-dir").unwrap_or(DEFAULT_BUNDLE_DIR);
+            let demos_archive = flag_val(&args[1..], "--demos-archive");
             let mut rows = Vec::new();
             let mut failures = Vec::new();
             build_ui_bundle(Path::new(dir), &mut rows, &mut failures);
+            if failures.is_empty()
+                && let Some(archive_path) = demos_archive
+                && let Err(e) = pack_public_demos_archive(Path::new(dir), Path::new(archive_path))
+            {
+                failures.push(e);
+            }
             if failures.is_empty() {
                 println!("{{\"data\":{{\"bundle_dir\":\"{dir}\",\"ok\":true}}}}");
                 Ok(())

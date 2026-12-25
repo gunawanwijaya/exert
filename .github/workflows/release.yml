@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing git tag to build & stage (e.g. v0.8.1)"
+        required: true
+        type: string
 permissions:
   contents: read
 
@@ -18,7 +24,6 @@ env:
 jobs:
   build:
     name: build ${{ matrix.target }}
-    if: github.event_name == 'push'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -48,6 +53,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Setup Node.js 26 (Linux UI bundle)
         if: matrix.target == 'x86_64-unknown-linux-gnu'
@@ -60,7 +67,8 @@ jobs:
       - name: Verify tag matches Cargo.toml version
         shell: bash
         run: |
-          TAG_VER="${GITHUB_REF_NAME#v}"
+          RAW_TAG="${{ inputs.tag || github.ref_name }}"
+          TAG_VER="${RAW_TAG#v}"
           PKG_VER="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
           if [ "$TAG_VER" != "$PKG_VER" ]; then
             echo "Tag v$TAG_VER != Cargo.toml version $PKG_VER" >&2
@@ -85,9 +93,10 @@ jobs:
             cargo rustc --lib --release --locked --no-default-features --features ffi --target wasm32-unknown-unknown --crate-type cdylib
             cp target/wasm32-unknown-unknown/release/exert.wasm dist/exert.wasm
             npm --prefix web ci
-            mkdir -p target/.cache/exert/bin
+            mkdir -p target/.cache/exert/bin target/.cache/exert/bundle
+            cp dist/exert.wasm target/.cache/exert/bundle/exert.wasm
             rustc --edition 2024 -O -D warnings --crate-name exert_tool .exert/main.rs -o target/.cache/exert/bin/tool
-            target/.cache/exert/bin/tool ui
+            target/.cache/exert/bin/tool ui --demos-archive dist/exert-demos.tar.gz
             cp target/.cache/exert/bundle/admin.min.html dist/admin.min.html
           fi
 
@@ -99,7 +108,6 @@ jobs:
 
   publish:
     name: stage draft github release
-    if: github.event_name == 'push'
     needs: [build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -125,7 +133,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="${{ github.ref_name }}"
+          TAG="${{ inputs.tag || github.ref_name }}"
           ARGS=(--draft --generate-notes)
           case "$TAG" in
             *-*) ARGS+=(--prerelease) ;;

@@ -2956,8 +2956,11 @@ async function boot() {
 
   // Boot Worker
   try {
+    const rawWasmUrl = document.getElementById("app")?.dataset.wasmUrl?.trim() || "";
+    const resolvedWasmUrl = rawWasmUrl ? new URL(rawWasmUrl, document.baseURI).href : "";
     const initPayload = await rpc({
       type: "init",
+      wasmUrl: resolvedWasmUrl,
       seatCount: persisted?.seatCount ?? 4,
       activeOverlays: persisted?.activeOverlays ?? [...REMI_INDONESIA_OVERLAYS],
       savedScores: persisted?.savedScores ?? {},

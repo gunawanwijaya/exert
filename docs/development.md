@@ -1,6 +1,6 @@
 # Development & Release Guide
 
-Maintainer guide covering repository anatomy, local prerequisites, inner-loop verification, architecture guardrails, and the mandatory pre-release checklist for `exert v0.8.0`.
+Maintainer guide covering repository anatomy, local prerequisites, inner-loop verification, architecture guardrails, and the mandatory pre-release checklist for `exert`.
 
 ---
 

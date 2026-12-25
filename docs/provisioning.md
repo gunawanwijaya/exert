@@ -1,6 +1,6 @@
 # Provisioning & Operations Guide
 
-Operational reference for deploying `exert v0.8.0` binaries, configuring authentication and RBAC, enforcing loopback trust boundaries, running air-gapped containers, and diagnosing errors.
+Operational reference for deploying `exert` binaries, configuring authentication and RBAC, enforcing loopback trust boundaries, running air-gapped containers, and diagnosing errors.
 
 ---
 
@@ -234,13 +234,13 @@ In-process policy kernels and microcontroller firmware link `exert` from source 
 # Cargo.toml — Minimal Sans-I/O DAG/FSA + RBAC kernel (#![no_std] + alloc)
 # Use version = "0.8" from crates.io, or pin a git tag before crates.io publication:
 [dependencies]
-exert = { git = "https://github.com/gunawanwijaya/exert", tag = "v0.8.0", default-features = false, features = ["lite", "rbac", "query"] }
+exert = { git = "https://github.com/gunawanwijaya/exert", tag = "v0.8.1", default-features = false, features = ["lite", "rbac", "query"] }
 ```
 
 ```toml
 # Cargo.toml — Cortex-M0+ / RTOS zero-dependency OTel ring & OTLP/JSON encoder (0 extra crates)
 [dependencies]
-exert = { git = "https://github.com/gunawanwijaya/exert", tag = "v0.8.0", default-features = false, features = ["otel-core"] }
+exert = { git = "https://github.com/gunawanwijaya/exert", tag = "v0.8.1", default-features = false, features = ["otel-core"] }
 ```
 
 Verify bare-metal cross-compilation locally:

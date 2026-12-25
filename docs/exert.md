@@ -1,4 +1,4 @@
-# <img src="./../assets/exert.svg" alt="exert" width="28" height="28" align="absmiddle" /> Exert v0.8.0 Architecture & Operations Manual
+# <img src="./../assets/exert.svg" alt="exert" width="28" height="28" align="absmiddle" /> Exert Architecture & Operations Manual
 
 Exert is a deterministic DAG rule engine, two-phase Finite State Automaton (FSA) orchestrator, zero-dependency OpenTelemetry OTLP/HTTP JSON tee, and bounded MCP 2025-11-25 gateway packaged in a single `#![no_std]`-capable Rust crate.
 

@@ -1,8 +1,8 @@
-# <img src="./assets/exert.svg" alt="exert" width="28" height="28" align="absmiddle" /> exert `v0.8.0`
+# <img src="./assets/exert.svg" alt="exert" width="28" height="28" align="absmiddle" /> exert
 
 <!-- doc-badges.md -->
 [![CI](https://github.com/gunawanwijaya/exert/actions/workflows/ci.yml/badge.svg)](https://github.com/gunawanwijaya/exert/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v0.8.0-orange)](https://github.com/gunawanwijaya/exert/releases)
+[![Release](https://img.shields.io/badge/release-v0.8.1-orange)](https://github.com/gunawanwijaya/exert/releases)
 [![Coverage](https://img.shields.io/badge/exert%20cov-88.22%25-brightgreen)](./QUALITY.md)
 [![no_std](https://img.shields.io/badge/lite%20%2B%20otel--core-no__std%20%2B%20wasm32-blue)](./docs/exert.md)
 [![Unsafe](https://img.shields.io/badge/unsafe-quarantined-success)](./.exert.jsonl)
