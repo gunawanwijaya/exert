@@ -35,21 +35,21 @@
 }
 
 .std52-stage {
-  --card-w: 5.25rem;
+  --card-w: 4.85rem;
   --cw: var(--card-w);
-  --pod-w: 274px;
+  --pod-w: 276px;
 }
 .std52-stage[data-card-size="s"] {
-  --card-w: 4.25rem;
-  --pod-w: 244px;
+  --card-w: 4.1rem;
+  --pod-w: 252px;
 }
 .std52-stage[data-card-size="m"] {
-  --card-w: 5.25rem;
-  --pod-w: 274px;
+  --card-w: 4.85rem;
+  --pod-w: 276px;
 }
 .std52-stage[data-card-size="l"] {
-  --card-w: 6.5rem;
-  --pod-w: 316px;
+  --card-w: 5.75rem;
+  --pod-w: 312px;
 }
 
 /* Woven baize felt surface + subtle brass table arc */
@@ -268,23 +268,6 @@
   display: inline;
 }
 
-.verso-fow {
-  position: absolute;
-  bottom: 2px;
-  left: 50%;
-  transform: translateX(-50%);
-  padding: 0 4px;
-  border-radius: 3px;
-  background: rgba(11, 24, 48, 0.9);
-  border: 1px solid rgba(147, 197, 253, 0.5);
-  color: #bfdbfe;
-  font-family: var(--mono);
-  font-size: 7.5px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  line-height: 1.3;
-}
-
 /* ---- Unified Card Front (Single-Token --suit-ink + 17-SVG Sprite + --cw Scaling) ---- */
 .card-front {
   transform: rotateY(180deg);
@@ -471,26 +454,86 @@
   border-top-color: color-mix(in srgb, var(--card-bg) 34%, transparent);
   background: color-mix(in srgb, var(--card-bg) 10%, transparent);
 }
+:root[data-card-stock="obsidian"] .card-front:not([data-tier="ace"]) .cf-hero-suit {
+  fill: color-mix(in srgb, var(--suit-ink) 31%, transparent);
+  stroke: color-mix(in srgb, var(--suit-ink) 64%, transparent);
+}
+:root[data-card-stock="obsidian"] .card-front[data-tier="num"] .cf-hero-box,
+:root[data-card-stock="obsidian"] .card-front[data-tier="num"] .cf-split-frame {
+  border-color: color-mix(in srgb, var(--suit-ink) 36%, transparent);
+}
 
-/* ---- Deck Controls (Shared Inline Menu & Blackjack Popover) ---- */
-.deck-popover {
-  position: fixed;
-  top: 48px;
-  right: 12px;
-  z-index: 48;
-  width: 296px;
-  background: var(--surface);
-  border: 1px solid var(--border-strong);
-  border-radius: 10px;
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+/* Shared inline mini card badge ([10♣], [Q♥]) & 1:1 card-sized verso stack */
+.card-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.28);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  vertical-align: middle;
 }
-.deck-popover[hidden] {
-  display: none;
+.card-mini.is-red {
+  color: #c82506;
 }
+.card-mini.is-blk {
+  color: #111827;
+}
+:root[data-deck-colors="4"] .card-mini[data-suit="H"] {
+  color: #d55e00;
+}
+:root[data-deck-colors="4"] .card-mini[data-suit="D"] {
+  color: #0072b2;
+}
+:root[data-deck-colors="4"] .card-mini[data-suit="C"] {
+  color: #008a64;
+}
+.card-mini .cm-suit {
+  font-size: 11px;
+  line-height: 1;
+}
+
+.verso-count-card {
+  --cw: var(--card-w, 4.85rem);
+  position: relative;
+  width: var(--cw);
+  aspect-ratio: 5 / 7;
+  border-radius: calc(var(--cw) * 0.11);
+  box-shadow: var(--card-shadow);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  user-select: none;
+}
+.verso-count-card .card-back {
+  position: absolute;
+  inset: 0;
+  transform: none;
+}
+.verso-count-badge {
+  position: relative;
+  z-index: 2;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(10, 15, 24, 0.88);
+  border: 1px solid rgba(246, 213, 122, 0.55);
+  color: #f8fafc;
+  font-family: var(--mono);
+  font-size: clamp(10.5px, calc(var(--cw) * 0.16), 13px);
+  font-weight: 800;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+
+/* ---- Deck Controls (Shared Inline Menu) ---- */
 
 .deck-ctrl-row {
   display: flex;

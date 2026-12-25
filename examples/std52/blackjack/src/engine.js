@@ -1036,7 +1036,7 @@ export function createBlackjackTable(client, ruleFiles, initOpts = {}) {
         dealerCards = [d1, d2];
         const firstLive = findNextLiveHandIdx(-1);
         activeHandIdx = Math.max(firstLive, 0);
-        banner = `Hand #${handCounter} dealt — hole card sealed in worker (SHA-256 committed).`;
+        banner = `Hand #${handCounter} dealt.`;
         return { data: { dealt: true, hand: handCounter, upcard: d1, seats: seats.length } };
       }
       case "take_insurance": {
@@ -1131,7 +1131,7 @@ export function createBlackjackTable(client, ruleFiles, initOpts = {}) {
           },
         ];
         playerHands.splice(activeHandIdx, 1, ...splitPair);
-        s.lastAction = `Split ${c0[0]}s`;
+        s.lastAction = `Split ${c0[0] === "T" ? "10" : c0[0]}s`;
         banner = `${hand.seatName} split into 2 hands (${c0}+${n0} & ${c1}+${n1}).`;
         return { data: { seat: hand.seatId, split: true } };
       }

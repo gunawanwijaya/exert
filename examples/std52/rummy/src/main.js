@@ -7,12 +7,15 @@ import {
   applyDeckAttrs,
   clearDeckPrefs,
   createCardEl,
+  createVersoCountCard,
   createVersoFace,
   loadDeckPrefs,
-  renderDeckControls,
+  renderCardBadge,
+  renderCardText,
   saveDeckPrefs,
-  THEME_MODES,
 } from "../../kit/cards.js";
+import { brandMark, renderHeaderMenuBody } from "../../kit/chrome.js";
+import { highlightJson } from "../../kit/highlight.js";
 import {
   computePlayerHint,
   OVERLAY_CATALOG,
@@ -30,46 +33,6 @@ import {
   resolveTechSpec,
   savePersistedState,
 } from "./guide.js";
-import { highlightJson } from "./highlight.js";
-
-function brandMark(size = 20) {
-  return lmn(
-    "svg",
-    { viewBox: "0 0 64 64", width: size, height: size, fill: "none", "aria-hidden": "true" },
-    [
-      lmn("rect", {
-        x: 7.8,
-        y: 7.8,
-        width: 48.4,
-        height: 10.4,
-        rx: 5.2,
-        stroke: "#2274E0",
-        "stroke-width": 3.6,
-      }),
-      lmn("circle", { cx: 13, cy: 13, r: 7, fill: "#2274E0" }),
-      lmn("rect", {
-        x: 7.8,
-        y: 26.8,
-        width: 34.4,
-        height: 10.4,
-        rx: 5.2,
-        stroke: "#E86A17",
-        "stroke-width": 3.6,
-      }),
-      lmn("circle", { cx: 13, cy: 32, r: 7, fill: "#E86A17" }),
-      lmn("rect", {
-        x: 7.8,
-        y: 45.8,
-        width: 48.4,
-        height: 10.4,
-        rx: 5.2,
-        stroke: "#009E73",
-        "stroke-width": 3.6,
-      }),
-      lmn("circle", { cx: 13, cy: 51, r: 7, fill: "#009E73" }),
-    ],
-  );
-}
 
 /**
  * @param {ReturnType<typeof parseCanonMeta>} meta
@@ -204,41 +167,6 @@ function patchGraphNode(el, node) {
 }
 
 /** @param {number} seatCount @param {number} idx */
-const MINI_SUIT = /** @type {Record<string, string>} */ ({ S: "♠", H: "♥", C: "♣", D: "♦" });
-
-/** Render a crisp colored playing-card mini badge (e.g. QH -> [Q♥], TS -> [10♠]).
- * @param {string} code
- */
-function renderCardBadge(code) {
-  const c = String(code ?? "").trim();
-  if (c.length < 2) return lmn("span", { class: "card-mini is-blk" }, c);
-  const r = c[0] === "T" ? "10" : c[0];
-  const suit = c[1];
-  const sym = MINI_SUIT[suit] ?? suit;
-  const isRed = suit === "H" || suit === "D";
-  return lmn("span", { class: `card-mini ${isRed ? "is-red" : "is-blk"}`, "data-card-badge": c }, [
-    r,
-    lmn("span", { class: "cm-suit" }, sym),
-  ]);
-}
-
-/** Convert plain text containing std52 codes (e.g. 'Threw QH') into inline nodes with colored badges.
- * @param {string} text
- * @returns {Array<string | HTMLElement>}
- */
-function renderCardText(text) {
-  const raw = String(text ?? "");
-  const parts = raw.split(/\b([A2-9TJQK][SHDC])\b/g);
-  /** @type {Array<string | HTMLElement>} */
-  const out = [];
-  for (let i = 0; i < parts.length; i += 1) {
-    const part = parts[i];
-    if (!part) continue;
-    if (i % 2 === 1) out.push(renderCardBadge(part));
-    else out.push(part);
-  }
-  return out;
-}
 
 /** Map clockwise opponent seat index to edge-hugging compass class.
  * 2P: top center | 3P: top-left & top-right | 4P: west, north, east.
@@ -413,7 +341,6 @@ async function boot() {
     menuOpen: false,
     handCursor: 0,
     handKeyNav: false,
-    deckOpen: false,
     scenariosOpen: false,
     rulesOpen: false,
     techSpecId: /** @type {string | null} */ (null),
@@ -609,8 +536,8 @@ async function boot() {
 
   function closePopovers() {
     store.menuOpen = false;
-    store.deckOpen = false;
     store.scenariosOpen = false;
+    store.rulesOpen = false;
     store.techSpecId = null;
     store.revision += 1;
   }
@@ -726,16 +653,6 @@ async function boot() {
   engineStage.append(engineMobTabs, engineGrid);
 
   // Popovers
-  const deckPopover = lmn("div", {
-    class: "deck-popover",
-    "data-ref": "deckPopover",
-    hidden: true,
-  });
-  const scenariosPopover = lmn("div", {
-    class: "scenarios-popover",
-    "data-ref": "scenariosPopover",
-    hidden: true,
-  });
   const techPopover = lmn("div", {
     class: "tech-popover",
     "data-ref": "techPopover",
@@ -745,8 +662,6 @@ async function boot() {
   const shell = lmn("div", { class: "app-shell" }, [
     headerSlot,
     lmn("main", { class: "main-stage" }, [playStage, engineStage]),
-    deckPopover,
-    scenariosPopover,
     techPopover,
   ]);
   root.replaceChildren(shell);
@@ -791,7 +706,7 @@ async function boot() {
         store.revision += 1;
         return;
       }
-      if (store.menuOpen || store.deckOpen || store.scenariosOpen || store.techSpecId) {
+      if (store.menuOpen || store.scenariosOpen || store.techSpecId) {
         closePopovers();
         return;
       }
@@ -990,14 +905,14 @@ async function boot() {
             "data-ref": "menuBtn",
             "aria-label": "Menu",
             "aria-expanded": store.menuOpen ? "true" : "false",
-            title: "Menu (Hints, Deck, Scenarios, Theme, Reset)",
+            title: "Menu (Hints, Theme, Deck, House Rules, Scenarios, Reset)",
             do: ({ on }) =>
               on("click", (ev) => {
                 ev.stopPropagation();
                 store.menuOpen = !store.menuOpen;
-                if (store.menuOpen) {
-                  store.deckOpen = false;
+                if (!store.menuOpen) {
                   store.scenariosOpen = false;
+                  store.rulesOpen = false;
                 }
                 store.revision += 1;
               }),
@@ -1014,245 +929,234 @@ async function boot() {
             "data-ref": "headerMenu",
             hidden: !store.menuOpen,
           },
-          [
-            lmn("div", { class: "menu-seats-row" }, [
-              lmn("span", { class: "menu-sec-lbl" }, "Seats"),
-              lmn("div", { class: "seg-group" }, [
-                ...[2, 3, 4].map((n) =>
-                  lmn(
-                    "button",
-                    {
-                      type: "button",
-                      class: `seg-btn ${seatCount === n ? "is-active" : ""}`,
-                      "data-menu-seats": String(n),
-                      do: ({ on }) =>
-                        on("click", () => {
-                          store.autoPlay = false;
-                          store.menuOpen = false;
-                          void send({ type: "set_seat_count", seatCount: n });
-                        }),
-                    },
-                    `${n}P`,
-                  ),
-                ),
-              ]),
-            ]),
-            lmn("div", { class: "menu-items-col" }, [
-              lmn(
-                "button",
-                {
-                  type: "button",
-                  role: "switch",
-                  "aria-checked": store.showHints ? "true" : "false",
-                  class: `menu-item is-switch ${store.showHints ? "is-on" : ""}`,
-                  "data-ref": "hintsBtn",
-                  do: ({ on }) =>
-                    on("click", () => {
-                      store.showHints = !store.showHints;
-                      persistNow();
-                      store.revision += 1;
-                    }),
-                },
-                [
-                  lmn("span", { class: "mi-lbl" }, "Hints"),
-                  lmn("span", { class: "mi-right" }, [
-                    lmn("span", { class: "mi-state" }, store.showHints ? "On" : "Off"),
-                    lmn(
-                      "span",
-                      {
-                        class: `mi-switch ${store.showHints ? "is-on" : ""}`,
-                        "aria-hidden": "true",
-                      },
-                      [lmn("span", { class: "mi-knob" })],
-                    ),
-                  ]),
-                ],
-              ),
-              lmn("div", { class: "deck-ctrl-row", "data-ref": "themeGroup" }, [
-                lmn("span", { class: "deck-ctrl-lbl" }, "Theme"),
-                lmn(
-                  "div",
-                  { class: "seg-group deck-seg-ctrl" },
-                  THEME_MODES.map((tm) =>
-                    lmn(
-                      "button",
-                      {
-                        type: "button",
-                        class: `seg-btn ${store.theme === tm.id ? "is-active" : ""}`,
-                        "data-set-theme": tm.id,
-                        do: ({ on }) =>
-                          on("click", () => {
-                            store.theme = tm.id;
-                            applyDeckAttrs({
-                              themeMode: store.theme,
-                              cardStock: store.cardStock,
-                              cardFace: store.cardFace,
-                              cardVerso: store.cardVerso,
-                              deckColors: store.deckColors,
-                            });
-                            persistNow();
-                            store.revision += 1;
-                          }),
-                      },
-                      tm.label,
-                    ),
-                  ),
-                ),
-              ]),
-              ...renderDeckControls({
-                cardSize: store.cardSize,
-                cardVerso: store.cardVerso,
-                cardStock: store.cardStock,
-                cardFace: store.cardFace,
-                deckColors: store.deckColors,
-                onSize: (sz) => {
-                  store.cardSize = sz;
-                  persistNow();
+          (() => {
+            const activeOv = snap?.activeOverlays ?? [];
+            const digMode = activeOv.includes("stack-dig") ? "strict" : "off";
+            const nonDigOv = activeOv.filter((/** @type {string} */ x) => x !== "stack-dig");
+            const classicOn = isClassicPreset(activeOv);
+            const remiOn = isRemiPreset(activeOv);
+            const rulesSummary = snap?.loadError
+              ? "E_OVERLAY_KIND"
+              : `${remiOn ? "Remi" : classicOn ? "Classic" : `Custom (${nonDigOv.length})`} · ${digMode === "strict" ? "Strict" : "Off"}`;
+
+            return renderHeaderMenuBody({
+              seats: {
+                label: "Seats",
+                options: [2, 3, 4].map((n) => ({
+                  label: `${n}P`,
+                  active: seatCount === n,
+                  dataAttr: ["data-menu-seats", String(n)],
+                  onClick: () => {
+                    store.autoPlay = false;
+                    store.menuOpen = false;
+                    void send({ type: "set_seat_count", seatCount: n });
+                  },
+                })),
+              },
+              showHints: store.showHints,
+              onToggleHints: () => {
+                store.showHints = !store.showHints;
+                persistNow();
+                store.revision += 1;
+              },
+              theme: store.theme,
+              onTheme: (tm) => {
+                store.theme = tm;
+                applyDeckAttrs({
+                  themeMode: store.theme,
+                  cardStock: store.cardStock,
+                  cardFace: store.cardFace,
+                  cardVerso: store.cardVerso,
+                  deckColors: store.deckColors,
+                });
+                persistNow();
+                store.revision += 1;
+              },
+              cardSize: store.cardSize,
+              cardVerso: store.cardVerso,
+              cardStock: store.cardStock,
+              cardFace: store.cardFace,
+              deckColors: store.deckColors,
+              onSize: (sz) => {
+                store.cardSize = sz;
+                persistNow();
+                store.revision += 1;
+              },
+              onVerso: (v) => {
+                store.cardVerso = v;
+                applyDeckAttrs({
+                  themeMode: store.theme,
+                  cardStock: store.cardStock,
+                  cardFace: store.cardFace,
+                  cardVerso: store.cardVerso,
+                  deckColors: store.deckColors,
+                });
+                persistNow();
+                store.revision += 1;
+              },
+              onStock: (st) => {
+                store.cardStock = st;
+                applyDeckAttrs({
+                  themeMode: store.theme,
+                  cardStock: store.cardStock,
+                  cardFace: store.cardFace,
+                  cardVerso: store.cardVerso,
+                  deckColors: store.deckColors,
+                });
+                persistNow();
+                store.revision += 1;
+              },
+              onFace: (fc) => {
+                store.cardFace = fc;
+                applyDeckAttrs({
+                  themeMode: store.theme,
+                  cardStock: store.cardStock,
+                  cardFace: store.cardFace,
+                  cardVerso: store.cardVerso,
+                  deckColors: store.deckColors,
+                });
+                persistNow();
+                store.revision += 1;
+              },
+              onColors: (cm) => {
+                store.deckColors = cm;
+                applyDeckAttrs({
+                  themeMode: store.theme,
+                  cardStock: store.cardStock,
+                  cardFace: store.cardFace,
+                  cardVerso: store.cardVerso,
+                  deckColors: store.deckColors,
+                });
+                persistNow();
+                store.revision += 1;
+              },
+              rules: {
+                open: store.rulesOpen,
+                summary: rulesSummary,
+                hasError: Boolean(snap?.loadError),
+                onToggle: () => {
+                  store.rulesOpen = !store.rulesOpen;
                   store.revision += 1;
                 },
-                onVerso: (v) => {
-                  store.cardVerso = v;
-                  applyDeckAttrs({
-                    themeMode: store.theme,
-                    cardStock: store.cardStock,
-                    cardFace: store.cardFace,
-                    cardVerso: store.cardVerso,
-                    deckColors: store.deckColors,
-                  });
-                  persistNow();
-                  store.revision += 1;
-                },
-                onStock: (st) => {
-                  store.cardStock = st;
-                  applyDeckAttrs({
-                    themeMode: store.theme,
-                    cardStock: store.cardStock,
-                    cardFace: store.cardFace,
-                    cardVerso: store.cardVerso,
-                    deckColors: store.deckColors,
-                  });
-                  persistNow();
-                  store.revision += 1;
-                },
-                onFace: (fc) => {
-                  store.cardFace = fc;
-                  applyDeckAttrs({
-                    themeMode: store.theme,
-                    cardStock: store.cardStock,
-                    cardFace: store.cardFace,
-                    cardVerso: store.cardVerso,
-                    deckColors: store.deckColors,
-                  });
-                  persistNow();
-                  store.revision += 1;
-                },
-                onColors: (cm) => {
-                  store.deckColors = cm;
-                  applyDeckAttrs({
-                    themeMode: store.theme,
-                    cardStock: store.cardStock,
-                    cardFace: store.cardFace,
-                    cardVerso: store.cardVerso,
-                    deckColors: store.deckColors,
-                  });
-                  persistNow();
-                  store.revision += 1;
-                },
-              }),
-              lmn("div", { class: "menu-divider", role: "separator" }),
-              lmn(
-                "details",
-                {
-                  class: "menu-details",
-                  "data-ref": "scenariosDetails",
-                  open: store.scenariosOpen,
-                },
-                [
-                  lmn(
-                    "summary",
-                    {
-                      class: "menu-item is-details-sum",
-                      "data-ref": "scenariosBtn",
-                      do: ({ on }) =>
-                        on("click", (ev) => {
-                          ev.preventDefault();
-                          store.scenariosOpen = !store.scenariosOpen;
-                          store.revision += 1;
-                        }),
-                    },
-                    [
-                      lmn("span", { class: "mi-lbl" }, "Scenarios"),
-                      lmn("span", { class: "mi-state" }, String(RUMMY_SCENARIOS.length)),
-                    ],
-                  ),
-                  lmn(
-                    "div",
-                    { class: "scen-list menu-scen-list" },
-                    RUMMY_SCENARIOS.map((sc) =>
+                content: [
+                  lmn("div", { class: "menu-rules-row" }, [
+                    lmn("span", { class: "deck-ctrl-lbl" }, "Preset"),
+                    lmn("div", { class: "seg-group" }, [
                       lmn(
                         "button",
                         {
                           type: "button",
-                          class: "scen-btn",
-                          "data-scenario": sc.id,
+                          class: `seg-btn ${classicOn ? "is-active" : ""}`,
+                          "data-preset": "classic",
                           do: ({ on }) =>
-                            on("click", () => {
-                              store.autoPlay = false;
-                              store.menuOpen = false;
-                              store.scenariosOpen = false;
-                              void send({
-                                type: "scenario",
-                                seatCount: sc.seatCount,
-                                overlays: sc.overlays,
-                                seed: sc.seed,
-                                fixedTop: sc.fixedTop,
-                                autoDeal: sc.autoDeal !== false,
-                              });
-                            }),
+                            on("click", () => void send({ type: "set_overlays", overlays: [] })),
                         },
-                        [lmn("strong", {}, sc.title), lmn("span", {}, sc.summary)],
+                        "Classic",
                       ),
-                    ),
+                      lmn(
+                        "button",
+                        {
+                          type: "button",
+                          class: `seg-btn ${remiOn ? "is-active" : ""}`,
+                          "data-preset": "remi",
+                          do: ({ on }) =>
+                            on(
+                              "click",
+                              () =>
+                                void send({
+                                  type: "set_overlays",
+                                  overlays: [...REMI_INDONESIA_OVERLAYS],
+                                }),
+                            ),
+                        },
+                        "Remi Indonesia",
+                      ),
+                    ]),
+                  ]),
+                  lmn("div", { class: "menu-rules-row" }, [
+                    lmn("span", { class: "deck-ctrl-lbl" }, "Stack Dig"),
+                    lmn("div", { class: "seg-group" }, [
+                      .../** @type {const} */ (["off", "strict"]).map((mode) =>
+                        lmn(
+                          "button",
+                          {
+                            type: "button",
+                            class: `seg-btn ${digMode === mode ? "is-active" : ""}`,
+                            "data-dig-mode": mode,
+                            do: ({ on }) =>
+                              on("click", () => void send({ type: "set_dig_mode", digMode: mode })),
+                          },
+                          mode === "off" ? "Off" : "Strict",
+                        ),
+                      ),
+                    ]),
+                  ]),
+                  lmn(
+                    "div",
+                    { class: "menu-rules-chips" },
+                    OVERLAY_CATALOG.filter((o) => o.id !== "stack-dig").map((ov) => {
+                      const on = activeOv.includes(ov.id);
+                      return lmn(
+                        "button",
+                        {
+                          type: "button",
+                          class: `menu-rule-chip ${on ? "is-on" : ""} is-${ov.kind}`,
+                          "data-overlay": ov.id,
+                          title: ov.summary,
+                          do: ({ on: listen }) =>
+                            listen(
+                              "click",
+                              () => void send({ type: "toggle_overlay", overlayId: ov.id }),
+                            ),
+                        },
+                        on ? `✓ ${ov.short}` : `+ ${ov.short}`,
+                      );
+                    }),
                   ),
                 ],
-              ),
-              lmn("div", { class: "menu-divider", role: "separator" }),
-              lmn(
-                "button",
-                {
-                  type: "button",
-                  class: "menu-item is-danger",
-                  "data-ref": "resetBtn",
-                  do: ({ on }) =>
-                    on("click", () => {
-                      store.autoPlay = false;
-                      store.menuOpen = false;
-                      clearPersistedState();
-                      clearDeckPrefs("rummy_deck_prefs_v1");
-                      void send({ type: "reset_all" });
-                    }),
+              },
+              scenariosOpen: store.scenariosOpen,
+              onToggleScenarios: () => {
+                store.scenariosOpen = !store.scenariosOpen;
+                store.revision += 1;
+              },
+              scenarios: RUMMY_SCENARIOS.map((sc) => ({
+                id: sc.id,
+                title: sc.title,
+                summary: sc.summary,
+                dataAttr: ["data-scenario", sc.id],
+                onClick: () => {
+                  store.autoPlay = false;
+                  store.menuOpen = false;
+                  store.scenariosOpen = false;
+                  void send({
+                    type: "scenario",
+                    seatCount: sc.seatCount,
+                    overlays: sc.overlays,
+                    seed: sc.seed,
+                    fixedTop: sc.fixedTop,
+                    autoDeal: sc.autoDeal !== false,
+                  });
                 },
-                "Reset",
-              ),
-              lmn(
-                "button",
-                {
-                  type: "button",
-                  class: "menu-meta-plain",
-                  "data-ref": "metaChip",
-                  title: "Inspect compiled House Canon SHA",
-                  do: ({ on }) =>
-                    on("click", () => {
-                      store.menuOpen = false;
-                      store.scenariosOpen = false;
-                      store.techSpecId = store.techSpecId === "feat:sha" ? null : "feat:sha";
-                      store.revision += 1;
-                    }),
-                },
-                `exert ${store.meta.version || "v0.8"} · ABI v${store.meta.abi || 2} · FoW · sha=${shaShort}`,
-              ),
-            ]),
-          ],
+              })),
+              onReset: () => {
+                store.autoPlay = false;
+                store.menuOpen = false;
+                clearPersistedState();
+                clearDeckPrefs("rummy_deck_prefs_v1");
+                void send({ type: "reset_all" });
+              },
+              metaRef: "metaChip",
+              metaText: `exert ${store.meta.version || "v0.8"} · ABI v${store.meta.abi || 2} · sha=${shaShort}`,
+              metaTitle: "Inspect compiled House Canon SHA",
+              onMetaClick: () => {
+                store.menuOpen = false;
+                store.scenariosOpen = false;
+                store.techSpecId = store.techSpecId === "feat:sha" ? null : "feat:sha";
+                store.revision += 1;
+              },
+            });
+          })(),
         ),
       ]),
     );
@@ -1367,10 +1271,7 @@ async function boot() {
                 lmn("span", { class: "opp-rank" }, `#${seat.rank}`),
               ]),
               lmn("div", { class: "opp-body" }, [
-                lmn("div", { class: "opp-card-box", title: "Cards in hand (sealed in worker)" }, [
-                  createVersoFace(false),
-                  lmn("span", { class: "opp-card-num" }, `×${seat.cardCount}`),
-                ]),
+                createVersoCountCard(seat.cardCount, "opp-card-box"),
                 lmn("div", { class: "opp-meta-rows" }, [
                   lmn("div", { class: "opp-score-row" }, [
                     lmn(
@@ -1748,8 +1649,34 @@ async function boot() {
       ]);
     }
 
+    const activeOv = snap.activeOverlays ?? [];
+    const nonDig = activeOv.filter((/** @type {string} */ x) => x !== "stack-dig");
+    const remiCore = REMI_INDONESIA_OVERLAYS.filter((x) => x !== "stack-dig");
+    const isRemi = remiCore.every((id) => nonDig.includes(id)) && nonDig.length === remiCore.length;
+    const rulesLabel = snap.loadError
+      ? "E_OVERLAY_KIND · Fix House Rules"
+      : `${isRemi ? "Remi Indonesia" : nonDig.length === 0 ? "Classic Rummy" : `Custom Rules (+${nonDig.length})`} · ${isStrictDig ? "Strict Dig" : "Dig Off"}`;
+
     centerCore.replaceChildren(
       lmn("div", { class: "center-status-bar" }, [
+        lmn(
+          "button",
+          {
+            type: "button",
+            class: `felt-rules-pill ${snap.loadError ? "is-err" : ""}`,
+            "data-ref": "feltRulesBtn",
+            title: "Click to customize House Rules & Stack Dig",
+            do: ({ on }) =>
+              on("click", (ev) => {
+                ev.stopPropagation();
+                store.menuOpen = true;
+                store.rulesOpen = true;
+                store.scenariosOpen = false;
+                store.revision += 1;
+              }),
+          },
+          rulesLabel,
+        ),
         isSettled
           ? lmn("div", { class: "settle-strip", "data-ref": "settleStrip" }, [
               lmn(
@@ -2284,9 +2211,6 @@ async function boot() {
     const snap = store.snapshot;
     if (!snap) return;
 
-    const classicOn = isClassicPreset(snap.activeOverlays);
-    const remiOn = isRemiPreset(snap.activeOverlays);
-    const digMode = snap.rules.digMode;
     const isHumanTurn = !snap.activeIsAi && !snap.loadError;
 
     const drawProbe = probeFor("draw_stock");
@@ -2334,92 +2258,6 @@ async function boot() {
           ]);
         }),
       ),
-    ]);
-
-    // Presets + 3-Way Stack Dig + Individual Rule Chips
-    const rulesCard = lmn("div", { class: "rail-card rules-card" }, [
-      lmn("div", { class: "rail-head" }, [
-        lmn("span", { class: "sec-label" }, "RULEBOOK & STACK DIG"),
-        lmn(
-          "button",
-          {
-            type: "button",
-            class: "link-btn",
-            "data-ref": "toggleRulesBtn",
-            do: ({ on }) =>
-              on("click", () => {
-                store.rulesOpen = !store.rulesOpen;
-                store.revision += 1;
-              }),
-          },
-          store.rulesOpen ? "Hide Rules" : `Overlays (${snap.activeOverlays.length})`,
-        ),
-      ]),
-      lmn("div", { class: "preset-row" }, [
-        lmn(
-          "button",
-          {
-            type: "button",
-            class: `preset-btn ${classicOn ? "is-active" : ""}`,
-            "data-preset": "classic",
-            do: ({ on }) => on("click", () => void send({ type: "set_overlays", overlays: [] })),
-          },
-          "Classic",
-        ),
-        lmn(
-          "button",
-          {
-            type: "button",
-            class: `preset-btn ${remiOn ? "is-active" : ""}`,
-            "data-preset": "remi",
-            do: ({ on }) =>
-              on(
-                "click",
-                () => void send({ type: "set_overlays", overlays: [...REMI_INDONESIA_OVERLAYS] }),
-              ),
-          },
-          "Remi Indonesia",
-        ),
-      ]),
-      lmn("div", { class: "dig-seg-row" }, [
-        lmn("span", { class: "dig-seg-lbl" }, "Dig"),
-        lmn("div", { class: "seg-group dig-seg-group" }, [
-          .../** @type {const} */ (["off", "strict"]).map((mode) =>
-            lmn(
-              "button",
-              {
-                type: "button",
-                class: `seg-btn ${digMode === mode ? "is-active" : ""}`,
-                "data-dig-mode": mode,
-                do: ({ on }) =>
-                  on("click", () => void send({ type: "set_dig_mode", digMode: mode })),
-              },
-              mode === "off" ? "Off" : "Strict",
-            ),
-          ),
-        ]),
-      ]),
-      store.rulesOpen
-        ? lmn(
-            "div",
-            { class: "overlay-chips" },
-            OVERLAY_CATALOG.filter((o) => o.id !== "stack-dig").map((ov) => {
-              const on = snap.activeOverlays.includes(ov.id);
-              return lmn(
-                "button",
-                {
-                  type: "button",
-                  class: `ov-chip ${on ? "is-on" : ""} ${ov.kind === "guard" ? "is-guard" : ""}`,
-                  "data-overlay": ov.id,
-                  title: ov.summary,
-                  do: ({ on: listen }) =>
-                    listen("click", () => void send({ type: "toggle_overlay", overlayId: ov.id })),
-                },
-                ov.short,
-              );
-            }),
-          )
-        : "",
     ]);
 
     // Fixed-Height Coach / Gate Error Box
@@ -2546,7 +2384,7 @@ async function boot() {
                 "div",
                 { class: "coach-idle" },
                 snap.activeIsAi
-                  ? `AI seat (${snap.seats.find((/** @type {any} */ x) => x.id === snap.activeSeatId)?.name ?? "AI"}) acting under scoped FoW...`
+                  ? `${snap.seats.find((/** @type {any} */ x) => x.id === snap.activeSeatId)?.name ?? "AI"} playing turn...`
                   : snap.state === "ready"
                     ? "Classic Straight Rummy or Remi Indonesia · SHA-256 commit-reveal."
                     : snap.state === "settled"
@@ -2698,7 +2536,6 @@ async function boot() {
         : `SEALED ${snap.commitSha256.slice(0, 6)}`;
 
     railBody.replaceChildren(
-      rulesCard,
       raceBlock,
       coachBox,
       lmn("div", { class: "cta-grid", "data-ref": "ctaGrid" }, ctaButtons),
@@ -2714,10 +2551,10 @@ async function boot() {
           type: "button",
           class: `proof-btn ${proofCheck?.verified ? "is-ok" : ""}`,
           "data-ref": "proofBtn",
-          title: "Inspect SHA-256 Commit-Reveal & 3-Way FoW",
+          title: "Inspect SHA-256 Commit-Reveal Proof",
           do: ({ on }) =>
             on("click", () => {
-              store.deckOpen = false;
+              store.menuOpen = false;
               store.scenariosOpen = false;
               store.techSpecId = store.techSpecId === "feat:proof" ? null : "feat:proof";
               store.revision += 1;
@@ -3044,8 +2881,6 @@ async function boot() {
 
   function renderPopovers() {
     const snap = store.snapshot;
-    deckPopover.hidden = true;
-    scenariosPopover.hidden = true;
 
     techPopover.hidden = !store.techSpecId || !snap;
     if (store.techSpecId && snap) {

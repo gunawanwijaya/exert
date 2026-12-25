@@ -5,11 +5,17 @@ import { lay } from "lmnop/layar";
 import { lmn } from "lmnop/lmn";
 import { op } from "lmnop/op";
 import {
+  applyDeckAttrs,
+  clearDeckPrefs,
   createVersoFace,
-  renderDeckPopoverBody,
+  loadDeckPrefs,
+  renderCardText,
   renderStaticMiniCard,
+  saveDeckPrefs,
   syncCardRow,
 } from "../../kit/cards.js";
+import { brandMark, renderHeaderMenuBody } from "../../kit/chrome.js";
+import { highlightJson } from "../../kit/highlight.js";
 import {
   CHIP_VALUES_CENTS,
   formatCents,
@@ -26,47 +32,7 @@ import {
   resolveTechSpec,
   savePersistedState,
 } from "./guide.js";
-import { highlightJson } from "./highlight.js";
 import { computePublicOdds, computeStrategyHint } from "./odds.js";
-
-function brandMark(size = 20) {
-  return lmn(
-    "svg",
-    { viewBox: "0 0 64 64", width: size, height: size, fill: "none", "aria-hidden": "true" },
-    [
-      lmn("rect", {
-        x: 7.8,
-        y: 7.8,
-        width: 48.4,
-        height: 10.4,
-        rx: 5.2,
-        stroke: "#2274E0",
-        "stroke-width": 3.6,
-      }),
-      lmn("circle", { cx: 13, cy: 13, r: 7, fill: "#2274E0" }),
-      lmn("rect", {
-        x: 7.8,
-        y: 26.8,
-        width: 34.4,
-        height: 10.4,
-        rx: 5.2,
-        stroke: "#E86A17",
-        "stroke-width": 3.6,
-      }),
-      lmn("circle", { cx: 13, cy: 32, r: 7, fill: "#E86A17" }),
-      lmn("rect", {
-        x: 7.8,
-        y: 45.8,
-        width: 48.4,
-        height: 10.4,
-        rx: 5.2,
-        stroke: "#009E73",
-        "stroke-width": 3.6,
-      }),
-      lmn("circle", { cx: 13, cy: 51, r: 7, fill: "#009E73" }),
-    ],
-  );
-}
 
 /** @param {string} outcome */
 function outcomeClass(outcome) {
@@ -313,19 +279,24 @@ async function boot() {
   if (!root) return;
 
   const persisted = loadPersistedState();
-  const initialTheme = persisted?.theme ?? "dark";
+  const deckPrefs = loadDeckPrefs("bj_deck_prefs_v1");
+  const initialTheme = deckPrefs?.themeMode ?? (persisted?.theme === "light" ? "light" : "dark");
   const initialSize = persisted?.cardSize ?? "m";
   const initialVerso = persisted?.cardVerso ?? "navy";
-  document.documentElement.setAttribute("data-theme", initialTheme);
-  document.documentElement.setAttribute("data-card-verso", initialVerso);
+  const initialStock = deckPrefs?.cardStock ?? "auto";
+  const initialFace = deckPrefs?.cardFace ?? "corner";
+  const initialDeckColors = deckPrefs?.deckColors ?? "2";
+  applyDeckAttrs({
+    themeMode: initialTheme,
+    cardStock: initialStock,
+    cardFace: initialFace,
+    cardVerso: initialVerso,
+    deckColors: initialDeckColors,
+  });
 
   const reducedMotionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const colorSchemeMq = window.matchMedia("(prefers-color-scheme: dark)");
   const mobileMq = window.matchMedia("(max-width: 960px)");
-  const pacing = () =>
-    reducedMotionMq.matches
-      ? { staggerMs: 45, dealPauseMs: 360, turnMs: 420, dealerMs: 460, settlePauseMs: 1100 }
-      : { staggerMs: 95, dealPauseMs: 440, turnMs: 520, dealerMs: 560, settlePauseMs: 1400 };
-
   const store = op.state({
     ready: false,
     busy: false,
@@ -333,11 +304,17 @@ async function boot() {
     theme: initialTheme,
     cardSize: initialSize,
     cardVerso: initialVerso,
-    deckOpen: false,
+    cardStock: initialStock,
+    cardFace: initialFace,
+    deckColors: initialDeckColors,
+    menuOpen: false,
+    rulesOpen: false,
+    scenariosOpen: false,
     uiMode: persisted?.uiMode ?? /** @type {"play" | "engine"} */ ("play"),
     mobileEngineTab: /** @type {"deal" | "graph" | "inspector"} */ ("deal"),
     showHints: persisted?.showHints ?? true,
     autoPlaying: false,
+    autoSpeed: /** @type {"1x" | "fast"} */ ("1x"),
     abi: 0,
     version: "",
     wasmBytes: 0,
@@ -349,13 +326,19 @@ async function boot() {
     graphLayer: persisted?.graphLayer ?? /** @type {"fsa" | "all"} */ ("fsa"),
     graphDir: persisted?.graphDir ?? /** @type {"TB" | "LR"} */ ("TB"),
     inspectorTab: persisted?.inspectorTab ?? /** @type {"trace" | "canon" | "history"} */ ("trace"),
-    coachOpen: persisted?.coachOpen ?? false,
     scenarioId: persisted?.scenarioId ?? "",
     highlightedLine: 0,
     techSpecId: /** @type {string | null} */ (null),
     techAnchor: /** @type {{ x: number, y: number } | null} */ (null),
     revision: 0,
   });
+
+  const pacing = () =>
+    store.autoPlaying && store.autoSpeed === "fast"
+      ? { staggerMs: 22, dealPauseMs: 110, turnMs: 110, dealerMs: 120, settlePauseMs: 240 }
+      : reducedMotionMq.matches
+        ? { staggerMs: 45, dealPauseMs: 360, turnMs: 420, dealerMs: 460, settlePauseMs: 1100 }
+        : { staggerMs: 95, dealPauseMs: 440, turnMs: 520, dealerMs: 560, settlePauseMs: 1400 };
 
   /** @type {Map<string, any>} */
   let recordMap = new Map();
@@ -374,9 +357,11 @@ async function boot() {
    *   pod: HTMLElement,
    *   nameEl: HTMLElement,
    *   roleEl: HTMLElement,
+   *   ratioEl: HTMLElement,
    *   bankEl: HTMLElement,
    *   handsWrap: HTMLElement,
    *   handSlots: Array<{ wrap: HTMLElement, cardRow: HTMLElement, meta: HTMLElement }>,
+   *   chipsRow: HTMLElement,
    *   footStatus: HTMLElement,
    *   footNet: HTMLElement,
    * }>}
@@ -389,19 +374,40 @@ async function boot() {
     let cached = seatPodCache.get(seatId);
     if (cached) return cached;
 
+    const isHumanPod = seatId === "you";
     const nameEl = lmn("strong", {}, "");
     const roleEl = lmn("span", { class: "role-tag is-ai", hidden: true }, "");
-    const bankEl = lmn("span", { class: "mono-xs seat-bank", "data-seat-bank": seatId }, "");
+    const ratioEl = lmn(
+      "span",
+      {
+        class: "ratio-pill",
+        ...(isHumanPod ? { "data-ref": "sessionRatio" } : {}),
+        hidden: !isHumanPod,
+        title: "Your session Win · Push · Loss record (win rate excludes pushes)",
+      },
+      "",
+    );
+    const bankEl = lmn(
+      "span",
+      {
+        class: "mono-xs seat-bank",
+        "data-seat-bank": seatId,
+        ...(isHumanPod ? { "data-ref": "playBankroll" } : {}),
+      },
+      "",
+    );
     const handsWrap = lmn("div", { class: "seat-hands" });
+    const chipsRow = lmn("div", { class: "pod-chips-row", hidden: !isHumanPod });
     const footStatus = lmn("span", { class: "seat-status" });
     const footNet = lmn("span", { class: "seat-net-slot" });
 
     const pod = lmn("div", { class: "seat-pod", "data-seat-id": seatId }, [
       lmn("div", { class: "seat-head" }, [
-        lmn("div", { class: "seat-id" }, [nameEl, roleEl]),
+        lmn("div", { class: "seat-id" }, [nameEl, roleEl, ratioEl]),
         bankEl,
       ]),
       handsWrap,
+      chipsRow,
       lmn("div", { class: "seat-foot" }, [footStatus, footNet]),
     ]);
 
@@ -413,7 +419,18 @@ async function boot() {
       return { wrap, cardRow, meta };
     });
 
-    cached = { pod, nameEl, roleEl, bankEl, handsWrap, handSlots, footStatus, footNet };
+    cached = {
+      pod,
+      nameEl,
+      roleEl,
+      ratioEl,
+      bankEl,
+      handsWrap,
+      handSlots,
+      chipsRow,
+      footStatus,
+      footNet,
+    };
     seatPodCache.set(seatId, cached);
     return cached;
   }
@@ -541,14 +558,20 @@ async function boot() {
       stats: snap ? snap.stats : persisted?.stats,
       showHints: store.showHints,
       uiMode: store.uiMode,
-      theme: store.theme,
+      theme: store.theme === "light" ? "light" : "dark",
       cardSize: store.cardSize,
       cardVerso: store.cardVerso,
       graphLayer: store.graphLayer,
       graphDir: store.graphDir,
       inspectorTab: store.inspectorTab,
-      coachOpen: store.coachOpen,
+      coachOpen: false,
       scenarioId: store.scenarioId,
+    });
+    saveDeckPrefs("bj_deck_prefs_v1", {
+      themeMode: store.theme,
+      cardStock: store.cardStock,
+      cardFace: store.cardFace,
+      deckColors: store.deckColors,
     });
   }
 
@@ -629,7 +652,9 @@ async function boot() {
 
   /** @param {string} specId @param {Element} anchorEl */
   function openTech(specId, anchorEl) {
-    store.deckOpen = false;
+    store.menuOpen = false;
+    store.rulesOpen = false;
+    store.scenariosOpen = false;
     if (store.techSpecId === specId) {
       store.techSpecId = null;
       store.techAnchor = null;
@@ -651,12 +676,26 @@ async function boot() {
       store.techAnchor = null;
       changed = true;
     }
-    if (store.deckOpen) {
-      store.deckOpen = false;
+    if (store.menuOpen) {
+      store.menuOpen = false;
+      store.rulesOpen = false;
+      store.scenariosOpen = false;
       changed = true;
     }
     if (changed) store.revision += 1;
   }
+
+  colorSchemeMq.addEventListener("change", () => {
+    if (store.theme === "system") {
+      applyDeckAttrs({
+        themeMode: store.theme,
+        cardStock: store.cardStock,
+        cardFace: store.cardFace,
+        cardVerso: store.cardVerso,
+        deckColors: store.deckColors,
+      });
+    }
+  });
 
   /** @param {string} specId @param {string} [title] */
   function helpBtn(specId, title = "Inspect rule wiring & JSONL line") {
@@ -711,25 +750,24 @@ async function boot() {
   // =========================================================================
   // VIEW A: 4-Edge Symmetric Compass Felt (Boxed Dealer + 3 Seats + Fixed Shoe)
   // =========================================================================
-  const playRulesBar = lmn("div", { class: "play-rules-bar", "data-ref": "playRulesBar" });
   const shoeCountEl = lmn("span", { class: "shoe-count", "data-ref": "shoeCount" }, "52");
   const playShoeEl = lmn(
     "div",
     {
       class: "felt-shoe",
       "data-ref": "feltShoe",
-      title: "Committed 52-card SHA-256 deck inside dealer.worker.js",
+      title: "Committed 52-card SHA-256 shoe inside dealer.worker.js",
     },
     [
       lmn("div", { class: "shoe-stack", "data-ref": "shoeStack" }, [
-        createVersoFace(false),
+        createVersoFace(),
         shoeCountEl,
       ]),
       lmn("span", { class: "shoe-lbl" }, "SHOE"),
     ],
   );
 
-  // Boxed Dealer Pod (identical chrome & dimensions to player seat pods!)
+  // Boxed Dealer Pod (uniform frosted chrome & dimensions matching player pods)
   const playDealerCardsEl = lmn("div", { class: "play-card-row" });
   const playDealerMetaEl = lmn("div", { class: "seat-meta" });
   const playDealerStatusEl = lmn("span", { class: "seat-status" });
@@ -743,7 +781,7 @@ async function boot() {
           lmn("strong", {}, "Dealer"),
           lmn("span", { class: "role-tag is-house" }, "HOUSE"),
         ]),
-        helpBtn("feat:fow", "Inspect Web Worker Fog of War"),
+        helpBtn("feat:fow", "Inspect Worker-isolated hole card & deck commitment"),
       ]),
       lmn("div", { class: "seat-hands" }, [
         lmn("div", { class: "seat-hand" }, [playDealerCardsEl, playDealerMetaEl]),
@@ -752,12 +790,29 @@ async function boot() {
     ],
   );
 
-  const playFeltPrint = lmn("div", { class: "felt-print" });
+  const playFeltRulesBtn = lmn(
+    "button",
+    {
+      type: "button",
+      class: "felt-rules-pill",
+      "data-ref": "feltRulesBtn",
+      title: "Click to customize House Rules overlays",
+      do: ({ on }) =>
+        on("click", (ev) => {
+          ev.stopPropagation();
+          store.techSpecId = null;
+          store.menuOpen = true;
+          store.rulesOpen = true;
+          store.scenariosOpen = false;
+          store.revision += 1;
+        }),
+    },
+    "S17 · 3:2 · Double Any 2 · Insurance 2:1 · Late Surrender",
+  );
   const playBanner = lmn("div", { class: "play-banner", "data-ref": "playBanner" });
   const playSeatsRow = lmn("div", { class: "play-seats", "data-ref": "playSeats" });
 
   const playOddsHintBar = lmn("div", { class: "odds-hint-bar", "data-ref": "oddsHintBar" });
-  const playDockLeft = lmn("div", { class: "dock-left" });
   const playDockCenter = lmn("div", { class: "dock-center", "data-ref": "playActions" });
   const playDockRight = lmn("div", { class: "dock-right" });
 
@@ -766,12 +821,11 @@ async function boot() {
     { class: "casino-felt std52-felt is-three", "data-ref": "casinoFelt" },
     [
       lmn("div", { class: "felt-north" }, [playDealerPod, playShoeEl]),
-      lmn("div", { class: "felt-center" }, [playFeltPrint, playBanner]),
+      lmn("div", { class: "felt-center" }, [playFeltRulesBtn, playBanner]),
       playSeatsRow,
     ],
   );
   const playDock = lmn("aside", { class: "play-dock", "data-ref": "playDock" }, [
-    playDockLeft,
     playOddsHintBar,
     playDockCenter,
     playDockRight,
@@ -780,7 +834,7 @@ async function boot() {
   const playStage = lmn(
     "section",
     { class: "play-stage std52-stage", "data-ref": "playStage", "data-card-size": initialSize },
-    [playRulesBar, playFelt, playDock],
+    [playFelt, playDock],
   );
 
   // =========================================================================
@@ -1616,18 +1670,12 @@ async function boot() {
     hidden: true,
     do: ({ on }) => on("click", (ev) => ev.stopPropagation()),
   });
-  const deckPopover = lmn("aside", {
-    class: "deck-popover",
-    "data-ref": "deckPopover",
+  const headerMenuPop = lmn("div", {
+    class: "header-menu-pop",
+    "data-ref": "headerMenu",
     hidden: true,
     do: ({ on }) => on("click", (ev) => ev.stopPropagation()),
   });
-  const coachCard = lmn("aside", { class: "coach-card", "data-ref": "coachCard", hidden: true });
-  const metaBadge = lmn(
-    "span",
-    { class: "top-meta", "data-ref": "wasmMeta" },
-    "booting dealer.worker.js...",
-  );
 
   const modePlayBtn = lmn(
     "button",
@@ -1679,92 +1727,31 @@ async function boot() {
     "Solo",
   );
 
-  const hintsBtn = lmn(
+  const menuToggleBtn = lmn(
     "button",
     {
       type: "button",
-      class: "btn btn-sm",
-      "data-ref": "hintsToggleBtn",
-      title: "Toggle live public-info odds & Basic-Strategy hints",
-      do: ({ on }) =>
-        on("click", () => {
-          store.showHints = !store.showHints;
-          persistNow();
-          store.revision += 1;
-        }),
-    },
-    "Hints",
-  );
-
-  const deckBtn = lmn(
-    "button",
-    {
-      type: "button",
-      class: "btn btn-sm",
-      "data-ref": "deckToggleBtn",
-      title: "Customize card back (verso) & desktop card size",
+      class: "menu-toggle-btn",
+      "data-ref": "menuBtn",
+      "aria-label": "Menu",
+      "aria-expanded": "false",
+      title: "Menu (Hints, Theme, Deck, Scenarios, Reset)",
       do: ({ on }) =>
         on("click", (ev) => {
           ev.stopPropagation();
           store.techSpecId = null;
-          store.deckOpen = !store.deckOpen;
+          store.menuOpen = !store.menuOpen;
+          if (!store.menuOpen) {
+            store.rulesOpen = false;
+            store.scenariosOpen = false;
+          }
           store.revision += 1;
         }),
     },
-    "Deck",
-  );
-
-  const scenariosBtn = lmn(
-    "button",
-    {
-      type: "button",
-      class: "btn btn-sm btn-accent",
-      "data-ref": "coachToggleBtn",
-      do: ({ on }) =>
-        on("click", () => {
-          store.coachOpen = !store.coachOpen;
-          persistNow();
-          store.revision += 1;
-        }),
-    },
-    "Scenarios",
-  );
-  const themeBtn = lmn(
-    "button",
-    {
-      type: "button",
-      class: "btn btn-sm",
-      do: ({ on }) =>
-        on("click", () => {
-          store.theme = store.theme === "dark" ? "light" : "dark";
-          document.documentElement.setAttribute("data-theme", store.theme);
-          persistNow();
-        }),
-    },
-    "Theme",
-  );
-  const resetBtn = lmn(
-    "button",
-    {
-      type: "button",
-      class: "btn btn-sm",
-      "data-ref": "resetBtn",
-      do: ({ on }) =>
-        on("click", () => {
-          stopAutoPlay();
-          clearPersistedState();
-          seatPodCache.clear();
-          mountedSeatSignature = "";
-          playSeatsRow.replaceChildren();
-          lastAnimatedHand = 0;
-          store.scenarioId = "";
-          store.highlightedLine = 0;
-          store.techSpecId = null;
-          store.deckOpen = false;
-          void dispatch({ type: "reset_all" });
-        }),
-    },
-    "Reset All",
+    [
+      lmn("span", { class: "menu-ico", "aria-hidden": "true" }, "☰"),
+      lmn("span", { class: "menu-lbl" }, "Menu"),
+    ],
   );
 
   op.bind(() => {
@@ -1774,7 +1761,6 @@ async function boot() {
     const isPlay = store.uiMode === "play";
     playStage.hidden = !isPlay;
     playStage.dataset.cardSize = store.cardSize;
-    document.documentElement.setAttribute("data-card-verso", store.cardVerso);
     engineStage.hidden = isPlay;
     engineStage.dataset.mobPane = store.mobileEngineTab;
     syncEngineResponsiveHost();
@@ -1783,46 +1769,215 @@ async function boot() {
     modeEngineBtn.classList.toggle("is-active", !isPlay);
     seatsThreeBtn.classList.toggle("is-active", (snap?.tableMode ?? "three") === "three");
     seatsSoloBtn.classList.toggle("is-active", snap?.tableMode === "solo");
-    hintsBtn.classList.toggle("is-active", store.showHints);
-    hintsBtn.textContent = store.showHints ? "Hints: On" : "Hints: Off";
-    deckBtn.classList.toggle("is-active", store.deckOpen);
     mobTabDeal.classList.toggle("is-active", store.mobileEngineTab === "deal");
     mobTabGraph.classList.toggle("is-active", store.mobileEngineTab === "graph");
     mobTabInsp.classList.toggle("is-active", store.mobileEngineTab === "inspector");
 
-    if (store.bootError) metaBadge.textContent = "Worker boot failed";
-    else if (!store.ready || !snap) metaBadge.textContent = "booting dealer.worker.js...";
-    else {
+    let metaText = "booting dealer.worker.js...";
+    if (store.bootError) metaText = "Worker boot failed";
+    else if (store.ready && snap) {
       const kb = (store.wasmBytes / 1024).toFixed(1);
       const fp = snap.fingerprint ? `sha=${snap.fingerprint.slice(0, 8)}` : "load error";
-      metaBadge.textContent = `exert v${store.version} · ABI v${store.abi} · Worker FoW · ${kb} KiB · ${fp}`;
+      metaText = `exert v${store.version} · ABI v${store.abi} · ${kb} KiB · ${fp}`;
     }
-    scenariosBtn.classList.toggle("is-active", store.coachOpen);
 
-    // Render Deck Customizer Popover
-    if (store.deckOpen) {
-      deckPopover.hidden = false;
-      deckPopover.replaceChildren(
-        ...renderDeckPopoverBody({
-          cardSize: store.cardSize,
-          cardVerso: store.cardVerso,
-          onSize: (sz) => {
-            store.cardSize = sz;
-            persistNow();
+    const activeOv = snap?.activeOverlays ?? [];
+    const rulesSummary = snap?.loadError
+      ? "E_OVERLAY_KIND"
+      : activeOv.length === 0
+        ? "Vegas S17"
+        : `+${activeOv.length} rule${activeOv.length > 1 ? "s" : ""}`;
+
+    const syncDeck = () =>
+      applyDeckAttrs({
+        themeMode: store.theme,
+        cardStock: store.cardStock,
+        cardFace: store.cardFace,
+        cardVerso: store.cardVerso,
+        deckColors: store.deckColors,
+      });
+
+    menuToggleBtn.classList.toggle("is-on", store.menuOpen);
+    menuToggleBtn.setAttribute("aria-expanded", store.menuOpen ? "true" : "false");
+    headerMenuPop.hidden = !store.menuOpen;
+    headerMenuPop.replaceChildren(
+      ...renderHeaderMenuBody({
+        seats: {
+          label: "Seats",
+          options: [
+            {
+              label: "3-Seat",
+              active: (snap?.tableMode ?? "three") === "three",
+              dataAttr: ["data-menu-seats", "three"],
+              onClick: () => {
+                stopAutoPlay();
+                store.menuOpen = false;
+                void dispatch({ type: "set_table_mode", tableMode: "three" });
+              },
+            },
+            {
+              label: "Solo",
+              active: snap?.tableMode === "solo",
+              dataAttr: ["data-menu-seats", "solo"],
+              onClick: () => {
+                stopAutoPlay();
+                store.menuOpen = false;
+                void dispatch({ type: "set_table_mode", tableMode: "solo" });
+              },
+            },
+          ],
+        },
+        showHints: store.showHints,
+        onToggleHints: () => {
+          store.showHints = !store.showHints;
+          persistNow();
+          store.revision += 1;
+        },
+        theme: store.theme,
+        onTheme: (tm) => {
+          store.theme = tm;
+          syncDeck();
+          persistNow();
+          store.revision += 1;
+        },
+        cardSize: store.cardSize,
+        cardVerso: store.cardVerso,
+        cardStock: store.cardStock,
+        cardFace: store.cardFace,
+        deckColors: store.deckColors,
+        onSize: (sz) => {
+          store.cardSize = sz;
+          persistNow();
+          store.revision += 1;
+        },
+        onVerso: (v) => {
+          store.cardVerso = v;
+          syncDeck();
+          persistNow();
+          store.revision += 1;
+        },
+        onStock: (st) => {
+          store.cardStock = st;
+          syncDeck();
+          persistNow();
+          store.revision += 1;
+        },
+        onFace: (fc) => {
+          store.cardFace = fc;
+          syncDeck();
+          persistNow();
+          store.revision += 1;
+        },
+        onColors: (cm) => {
+          store.deckColors = cm;
+          syncDeck();
+          persistNow();
+          store.revision += 1;
+        },
+        rules: {
+          open: store.rulesOpen,
+          summary: rulesSummary,
+          hasError: Boolean(snap?.loadError),
+          onToggle: () => {
+            store.rulesOpen = !store.rulesOpen;
             store.revision += 1;
           },
-          onVerso: (v) => {
-            store.cardVerso = v;
-            document.documentElement.setAttribute("data-card-verso", v);
-            persistNow();
-            store.revision += 1;
+          content: [
+            lmn("div", { class: "menu-rules-row" }, [
+              lmn("span", { class: "deck-ctrl-lbl" }, "Preset"),
+              lmn(
+                "button",
+                {
+                  type: "button",
+                  class: `menu-rule-chip ${activeOv.length === 0 ? "is-on" : ""}`,
+                  "data-play-preset": "vegas-s17",
+                  do: ({ on }) =>
+                    on("click", () => {
+                      stopAutoPlay();
+                      for (const id of [...activeOv]) {
+                        void dispatch({ type: "toggle_overlay", overlayId: id });
+                      }
+                    }),
+                },
+                "Vegas Strip S17",
+              ),
+            ]),
+            lmn(
+              "div",
+              { class: "menu-rules-chips" },
+              OVERLAY_CATALOG.map((ov) => {
+                const active = activeOv.includes(ov.id);
+                return lmn(
+                  "button",
+                  {
+                    type: "button",
+                    class: `menu-rule-chip is-${ov.kind} ${active ? "is-on" : ""}`,
+                    "data-play-overlay": ov.id,
+                    "aria-pressed": String(active),
+                    title: ov.summary,
+                    do: ({ on }) =>
+                      on("click", () => {
+                        stopAutoPlay();
+                        void dispatch({ type: "toggle_overlay", overlayId: ov.id });
+                      }),
+                  },
+                  active ? `✓ ${ov.short}` : `+ ${ov.short}`,
+                );
+              }),
+            ),
+          ],
+        },
+        scenariosOpen: store.scenariosOpen,
+        onToggleScenarios: () => {
+          store.scenariosOpen = !store.scenariosOpen;
+          store.revision += 1;
+        },
+        scenarios: CASINO_SCENARIOS.map((sc) => ({
+          id: sc.id,
+          title: sc.title,
+          summary: sc.summary,
+          active: store.scenarioId === sc.id,
+          dataAttr: ["data-scenario-id", sc.id],
+          onClick: () => {
+            stopAutoPlay();
+            store.scenarioId = sc.id;
+            store.menuOpen = false;
+            store.scenariosOpen = false;
+            void dispatch({
+              type: "scenario",
+              tableMode: sc.tableMode,
+              overlays: sc.overlays,
+              betCents: sc.betCents,
+              seed: sc.seed,
+              fixedTop: sc.fixedTop,
+            });
           },
-          onClose: closePopovers,
-        }),
-      );
-    } else {
-      deckPopover.hidden = true;
-    }
+        })),
+        onReset: () => {
+          stopAutoPlay();
+          clearPersistedState();
+          clearDeckPrefs("bj_deck_prefs_v1");
+          seatPodCache.clear();
+          mountedSeatSignature = "";
+          playSeatsRow.replaceChildren();
+          lastAnimatedHand = 0;
+          store.scenarioId = "";
+          store.highlightedLine = 0;
+          store.techSpecId = null;
+          store.menuOpen = false;
+          store.scenariosOpen = false;
+          void dispatch({ type: "reset_all" });
+        },
+        metaRef: "wasmMeta",
+        metaText,
+        metaTitle: "Open Engine view to inspect compiled House Canon SHA",
+        onMetaClick: () => {
+          store.menuOpen = false;
+          store.scenariosOpen = false;
+          setUiMode("engine");
+        },
+      }),
+    );
 
     if (snap) {
       const p = pacing();
@@ -1843,46 +1998,6 @@ async function boot() {
       const odds =
         !snap.activeIsAi && snap.state === "player_turn" ? computePublicOdds(snap) : null;
       const hint = store.showHints ? computeStrategyHint(snap, odds) : null;
-
-      // House Rules
-      playRulesBar.replaceChildren(
-        lmn("div", { class: "rules-head" }, [
-          lmn("span", { class: "sec-label rules-lbl" }, "House Rules"),
-          lmn(
-            "button",
-            {
-              type: "button",
-              class: `sha-pill ${snap.loadError ? "is-err" : snap.fingerprint && snap.fingerprint !== snap.baselineSha ? "is-changed" : ""}`,
-              title: "Open Engine view to inspect active JSONL & Wire Trace",
-              do: ({ on }) => on("click", () => setUiMode("engine")),
-            },
-            snap.loadError ? "E_OVERLAY_KIND" : `SHA ${snap.fingerprint.slice(0, 8)} →`,
-          ),
-        ]),
-        lmn(
-          "div",
-          { class: "rules-pills" },
-          OVERLAY_CATALOG.map((ov) => {
-            const active = snap.activeOverlays.includes(ov.id);
-            return lmn(
-              "button",
-              {
-                type: "button",
-                class: `rule-pill is-${ov.kind} ${active ? "is-on" : ""}`,
-                "data-play-overlay": ov.id,
-                "aria-pressed": String(active),
-                title: ov.summary,
-                do: ({ on }) =>
-                  on("click", () => {
-                    stopAutoPlay();
-                    void dispatch({ type: "toggle_overlay", overlayId: ov.id });
-                  }),
-              },
-              active ? `✓ ${ov.short}` : `+ ${ov.short}`,
-            );
-          }),
-        ),
-      );
 
       // North Edge: Boxed Dealer Pod (updated in-place -> zero flash!)
       const dealerDrawing = snap.state === "dealer_turn";
@@ -1910,9 +2025,7 @@ async function boot() {
       const dOutcomePill =
         snap.dealerCards.length > 0 && snap.dealerRevealed && snap.dealerTotal > 21
           ? lmn("span", { class: "outcome-pill is-lose" }, "BUST")
-          : snap.dealerCards.length > 0 && !snap.dealerRevealed
-            ? lmn("span", { class: "score-badge is-fow" }, "SEALED")
-            : "";
+          : "";
       playDealerMetaEl.replaceChildren(dScoreBadge, dOutcomePill);
 
       let dStatusKind = "idle";
@@ -1922,7 +2035,7 @@ async function boot() {
         dStatusText = "Drawing...";
       } else if (snap.dealerCards.length > 0 && !snap.dealerRevealed) {
         dStatusKind = "idle";
-        dStatusText = "Hole sealed";
+        dStatusText = "1 down";
       } else if (snap.state === "settled" && snap.dealerCards.length > 0) {
         dStatusKind = snap.dealerTotal > 21 ? "lose" : "stand";
         dStatusText =
@@ -1934,20 +2047,30 @@ async function boot() {
       );
       playDealerRuleEl.textContent = hasH17 ? "H17" : "S17";
 
-      playFeltPrint.textContent = [
-        "BLACKJACK PAYS 3 TO 2",
-        hasH17 ? "DEALER HITS SOFT 17" : "DEALER STANDS ON ALL 17s",
-        hasReno ? "RENO DOUBLE 9–11" : "DOUBLE ANY 2 CARDS",
-        hasEuro ? "EUROPEAN NO-HOLE" : "INSURANCE PAYS 2 TO 1",
-        hasNoSur ? "NO SURRENDER" : "LATE SURRENDER",
-      ].join("  ·  ");
+      const shaChanged = Boolean(
+        snap.baselineSha && snap.fingerprint && snap.fingerprint !== snap.baselineSha,
+      );
+      playFeltRulesBtn.className = `felt-rules-pill ${snap.loadError ? "is-err" : shaChanged ? "is-changed" : ""}`;
+      playFeltRulesBtn.textContent = snap.loadError
+        ? "E_OVERLAY_KIND · Fix House Rules"
+        : [
+            hasH17 ? "H17" : "S17",
+            "BJ 3:2",
+            hasReno ? "Reno 9–11" : "Double Any 2",
+            hasEuro ? "Euro ENHC" : "Insure 2:1",
+            hasNoSur ? "No Surrender" : "Late Surrender",
+          ].join(" · ");
 
       if (snap.loadError) {
         playBanner.className = "play-banner is-err";
-        playBanner.textContent = `${snap.loadError.code ?? "E_LOAD"}: ${snap.loadError.msg?.[0] ?? "Invalid overlay"} — disable Bad Kind Clash.`;
+        playBanner.replaceChildren(
+          `${snap.loadError.code ?? "E_LOAD"}: ${snap.loadError.msg?.[0] ?? "Invalid overlay"} — disable Bad Kind Clash.`,
+        );
       } else {
         playBanner.className = `play-banner is-${snap.state === "settled" ? "ok" : "info"}`;
-        playBanner.textContent = snap.banner || "Select chips and click Deal Hand.";
+        playBanner.replaceChildren(
+          ...renderCardText(snap.banner || "Select chips in your pod and press Deal."),
+        );
       }
 
       // Mount seat pods ONCE per seat list (never destroy & recreate mid-hand -> 0 card flash!)
@@ -1975,14 +2098,56 @@ async function boot() {
         const isTurn = isUrgentTurn || isAiThinking;
 
         ui.pod.className = `seat-pod ${isYou ? "is-you" : "is-ai"} ${isTurn ? "is-turn" : ""}`;
+        const st = snap.stats ?? { wins: 0, pushes: 0, losses: 0 };
+        const decided = st.wins + st.losses;
+        const winPct = decided > 0 ? Math.round((st.wins / decided) * 100) : 0;
+        const ratioText =
+          st.wins + st.pushes + st.losses > 0
+            ? `${st.wins}W·${st.pushes}P·${st.losses}L (${winPct}%)`
+            : "0W·0P·0L";
+        const canEditBet = snap.state === "betting" || snap.state === "settled";
+
         ui.nameEl.textContent = seat.name;
         if (isYou) {
           ui.roleEl.hidden = true;
+          ui.ratioEl.hidden = false;
+          ui.ratioEl.textContent = ratioText;
+          ui.bankEl.textContent = formatCents(snap.bankrollCents);
+          ui.chipsRow.hidden = false;
+          ui.chipsRow.replaceChildren(
+            ...CHIP_VALUES_CENTS.map((val, chipIdx) =>
+              lmn(
+                "button",
+                {
+                  type: "button",
+                  class: `casino-chip c-${val / 100} ${snap.betCents === val ? "is-selected" : ""}`,
+                  disabled: !canEditBet,
+                  "data-play-chip": String(val),
+                  title: `Set wager $${val / 100} [${chipIdx + 1}]`,
+                  do: ({ on }) => on("click", () => dispatch({ type: "set_bet", betCents: val })),
+                },
+                `$${val / 100}`,
+              ),
+            ),
+            snap.bankrollCents < 1000
+              ? lmn(
+                  "button",
+                  {
+                    type: "button",
+                    class: "rebuy-pill-btn",
+                    do: ({ on }) => on("click", () => dispatch({ type: "rebuy" })),
+                  },
+                  "Rebuy $1k",
+                )
+              : "",
+          );
         } else {
           ui.roleEl.hidden = false;
           ui.roleEl.textContent = seat.aiStyle === "bold" ? "BOLD" : "BASIC";
+          ui.ratioEl.hidden = true;
+          ui.bankEl.textContent = formatCents(seat.bankrollCents);
+          ui.chipsRow.hidden = true;
         }
-        ui.bankEl.textContent = formatCents(seat.bankrollCents);
 
         const isSplit = seatHands.length > 1;
         ui.handsWrap.className = `seat-hands ${isSplit ? "is-split" : ""}`;
@@ -2034,11 +2199,9 @@ async function boot() {
               reducedMotion: reduced,
             });
             slot.meta.replaceChildren(
-              lmn(
-                "span",
-                { class: "bet-badge" },
-                `Bet ${formatCents(isYou ? snap.betCents : seat.defaultBetCents)}`,
-              ),
+              isYou
+                ? ""
+                : lmn("span", { class: "bet-badge" }, `Bet ${formatCents(seat.defaultBetCents)}`),
             );
           }
         }
@@ -2067,7 +2230,7 @@ async function boot() {
           lmn(
             "span",
             { class: `mono-xs seat-act-txt ${stKind === "urgent" ? "is-urgent-txt" : "muted"}` },
-            stText,
+            renderCardText(stText),
           ),
         );
 
@@ -2085,7 +2248,7 @@ async function boot() {
         }
       }
 
-      // Fixed-Height Player Odds & Hints Box inside Player Dock/Rail
+      // Compact 1-Line Coach & Live Public Odds Strip
       if (!store.showHints) {
         playOddsHintBar.hidden = true;
       } else {
@@ -2093,124 +2256,37 @@ async function boot() {
         if (odds || hint) {
           playOddsHintBar.className = "odds-hint-bar is-active";
           playOddsHintBar.replaceChildren(
-            odds
-              ? lmn("div", { class: "odds-panel", "data-ref": "oddsPanel" }, [
-                  lmn("div", { class: "odds-labels" }, [
-                    lmn("span", { class: "o-win" }, `Win ${odds.standWinPct}%`),
-                    lmn("span", { class: "o-push" }, `Push ${odds.standPushPct}%`),
-                    lmn("span", { class: "o-lose" }, `Lose ${odds.standLosePct}%`),
-                    lmn("span", { class: "o-bust" }, `Bust ${odds.hitBustPct}%`),
-                  ]),
-                  lmn(
-                    "div",
-                    {
-                      class: "odds-meter",
-                      role: "img",
-                      "aria-label": `Stand probabilities: ${odds.standWinPct}% win, ${odds.standPushPct}% push, ${odds.standLosePct}% lose`,
-                    },
-                    [
-                      lmn("span", {
-                        class: "seg-win",
-                        style: `flex:${Math.max(0.5, odds.standWinPct)}`,
-                      }),
-                      lmn("span", {
-                        class: "seg-push",
-                        style: `flex:${Math.max(0.5, odds.standPushPct)}`,
-                      }),
-                      lmn("span", {
-                        class: "seg-lose",
-                        style: `flex:${Math.max(0.5, odds.standLosePct)}`,
-                      }),
-                    ],
-                  ),
-                ])
-              : "",
             hint
               ? lmn("div", { class: "hint-pill", "data-ref": "hintPill" }, [
                   lmn("span", { class: "hint-tag" }, `HINT: ${hint.label.toUpperCase()}`),
                   lmn("span", { class: "hint-reason" }, hint.reason),
                 ])
               : "",
+            odds
+              ? lmn("div", { class: "odds-panel", "data-ref": "oddsPanel" }, [
+                  lmn("span", { class: "o-win" }, `Win ${odds.standWinPct}%`),
+                  lmn("span", { class: "o-push" }, `Push ${odds.standPushPct}%`),
+                  lmn("span", { class: "o-lose" }, `Lose ${odds.standLosePct}%`),
+                  lmn("span", { class: "o-bust" }, `Bust ${odds.hitBustPct}%`),
+                ])
+              : "",
           );
         } else {
           playOddsHintBar.className = "odds-hint-bar is-standby";
           const standbyMsg = snap.loadError
-            ? "Fix invalid overlay to resume odds & hints."
+            ? "Disable Bad Kind Clash in House Rules to resume."
             : snap.state === "dealer_turn"
               ? "Dealer revealing & drawing..."
               : snap.activeIsAi
-                ? `Waiting for ${snap.playerHands[snap.activeHandIdx]?.seatName ?? "AI"}...`
+                ? `${snap.playerHands[snap.activeHandIdx]?.seatName ?? "AI"} playing turn...`
                 : snap.state === "settled"
-                  ? "Round settled · Deal next hand for live odds."
-                  : "Public-info odds & Basic-Strategy hints activate on your turn.";
-          playOddsHintBar.replaceChildren(
-            lmn("div", { class: "odds-standby" }, [
-              lmn("span", { class: "sec-label" }, "Player Coach"),
-              lmn("span", { class: "muted mono-xs" }, standbyMsg),
-            ]),
-          );
+                  ? "Round settled · Adjust chips in your pod or press Space for next hand."
+                  : "Adjust chips in your pod and deal · Live odds activate on your turn.";
+          playOddsHintBar.replaceChildren(lmn("span", { class: "muted mono-xs" }, standbyMsg));
         }
       }
 
-      // Control Rail / Dock: Bankroll + Ratio + Chips
-      const st = snap.stats ?? { wins: 0, pushes: 0, losses: 0 };
-      const decided = st.wins + st.losses;
-      const winPct = decided > 0 ? Math.round((st.wins / decided) * 100) : 0;
-      const ratioText =
-        st.wins + st.pushes + st.losses > 0
-          ? `${st.wins}W·${st.pushes}P·${st.losses}L (${winPct}%)`
-          : "0W·0P·0L";
-
-      const canEditBet = snap.state === "betting" || snap.state === "settled";
-      playDockLeft.replaceChildren(
-        lmn("div", { class: "dock-bank" }, [
-          lmn("div", { class: "dock-bank-top" }, [
-            lmn(
-              "strong",
-              { class: "dock-bank-val", "data-ref": "playBankroll" },
-              formatCents(snap.bankrollCents),
-            ),
-            lmn(
-              "span",
-              {
-                class: "ratio-pill",
-                "data-ref": "sessionRatio",
-                title: "Your session Win · Push · Loss record (win rate excludes pushes)",
-              },
-              ratioText,
-            ),
-          ]),
-        ]),
-        lmn("div", { class: "chip-rack" }, [
-          ...CHIP_VALUES_CENTS.map((val, chipIdx) =>
-            lmn(
-              "button",
-              {
-                type: "button",
-                class: `casino-chip c-${val / 100} ${snap.betCents === val ? "is-selected" : ""}`,
-                disabled: !canEditBet,
-                "data-play-chip": String(val),
-                title: `Set wager $${val / 100} [${chipIdx + 1}]`,
-                do: ({ on }) => on("click", () => dispatch({ type: "set_bet", betCents: val })),
-              },
-              `$${val / 100}`,
-            ),
-          ),
-          snap.bankrollCents < 1000
-            ? lmn(
-                "button",
-                {
-                  type: "button",
-                  class: "btn btn-sm btn-primary",
-                  do: ({ on }) => on("click", () => dispatch({ type: "rebuy" })),
-                },
-                "Rebuy $1k",
-              )
-            : "",
-        ]),
-      );
-
-      // Control Rail / Dock: Equal-Height OP_PROBE Actions (raw E_* hidden in Play view; tooltip shows details)
+      // Slim Bottom Dock: Centered Pill OP_PROBE Actions (raw E_* hidden in Play view; tooltip shows details)
       if (snap.loadError) {
         playDockCenter.replaceChildren(
           lmn("span", { class: "muted mono-xs" }, "Table locked (E_OVERLAY_KIND)"),
@@ -2270,47 +2346,71 @@ async function boot() {
         );
       }
 
-      // Control Rail / Dock: Auto-Play & SHA-256 Proof
-      const proofPill = store.proofStatus
-        ? lmn(
+      // Bottom Dock Footer: Uniform Auto-Play, Speed & SHA-256 Proof (matches Rummy 1:1)
+      const proofPill = lmn(
+        "button",
+        {
+          type: "button",
+          class: `proof-btn ${
+            store.proofStatus
+              ? store.proofStatus.verified
+                ? "is-ok"
+                : "is-err"
+              : snap.commitSha256
+                ? "is-sealed"
+                : ""
+          }`,
+          "data-ref": "playProofBadge",
+          title: store.proofStatus
+            ? "Click to inspect Wire Trace & seed proof in Engine view"
+            : snap.commitSha256
+              ? `Pre-deal deck commitment: ${snap.commitSha256}`
+              : "Per-hand SHA-256 commit-reveal ready",
+          do: ({ on }) => on("click", () => setUiMode("engine")),
+        },
+        store.proofStatus
+          ? store.proofStatus.verified
+            ? "SHA-256 VERIFIED ✓"
+            : "PROOF MISMATCH ✕"
+          : snap.commitSha256
+            ? `SEALED ${snap.commitSha256.slice(0, 6)}`
+            : "READY",
+      );
+
+      playDockRight.replaceChildren(
+        lmn("div", { class: "dock-foot-left" }, [
+          lmn(
             "button",
             {
               type: "button",
-              class: `proof-pill ${store.proofStatus.verified ? "is-ok" : "is-err"}`,
-              "data-ref": "playProofBadge",
-              title: "Click to inspect Wire Trace & seed proof in Engine view",
-              do: ({ on }) => on("click", () => setUiMode("engine")),
+              class: `foot-btn ${store.autoPlaying ? "is-on" : ""}`,
+              "data-ref": "playBotBtn",
+              "data-autoplay": String(store.autoPlaying),
+              title: "Toggle Basic-Strategy Auto-Play [A]",
+              disabled: Boolean(snap.loadError),
+              do: ({ on }) => on("click", toggleAutoPlay),
             },
-            store.proofStatus.verified ? "SHA-256 VERIFIED ✓" : "PROOF MISMATCH ✕",
-          )
-        : snap.commitSha256
-          ? lmn(
-              "button",
-              {
-                type: "button",
-                class: "proof-pill is-sealed",
-                "data-ref": "playProofBadge",
-                title: `Pre-deal deck commitment: ${snap.commitSha256}`,
-                do: ({ on }) => on("click", () => setUiMode("engine")),
-              },
-              `SEALED ${snap.commitSha256.slice(0, 8)}`,
-            )
-          : lmn("span", { class: "muted mono-xs" }, "SHA-256 ready");
-
-      playDockRight.replaceChildren(
-        lmn(
-          "button",
-          {
-            type: "button",
-            class: `btn btn-sm ${store.autoPlaying ? "btn-stop" : "btn-accent"}`,
-            "data-ref": "playBotBtn",
-            "data-autoplay": String(store.autoPlaying),
-            title: "Toggle 1-by-1 Basic-Strategy Auto-Play [A]",
-            disabled: Boolean(snap.loadError),
-            do: ({ on }) => on("click", toggleAutoPlay),
-          },
-          [store.autoPlaying ? "■ Stop" : "▶ Auto", lmn("kbd", { class: "act-kbd" }, "A")],
-        ),
+            [
+              lmn("span", {}, store.autoPlaying ? "■ Stop" : "▶ Auto"),
+              lmn("kbd", { class: "kbd-hint" }, "A"),
+            ],
+          ),
+          lmn(
+            "button",
+            {
+              type: "button",
+              class: `foot-btn foot-speed-btn ${store.autoSpeed === "fast" ? "is-on" : ""}`,
+              "data-ref": "autoSpeedBtn",
+              title: "Toggle Auto-Play speed (1× watchable vs Fast)",
+              do: ({ on }) =>
+                on("click", () => {
+                  store.autoSpeed = store.autoSpeed === "1x" ? "fast" : "1x";
+                  store.revision += 1;
+                }),
+            },
+            store.autoSpeed === "fast" ? "Fast" : "1×",
+          ),
+        ]),
         proofPill,
       );
     }
@@ -2373,90 +2473,6 @@ async function boot() {
     } else {
       techPopover.hidden = true;
     }
-
-    if (store.coachOpen && snap) {
-      const activeSc = CASINO_SCENARIOS.find((s) => s.id === store.scenarioId);
-      const shaChanged = Boolean(
-        snap.baselineSha && snap.fingerprint && snap.fingerprint !== snap.baselineSha,
-      );
-      coachCard.hidden = false;
-      coachCard.replaceChildren(
-        lmn("div", { class: "pop-head" }, [
-          lmn("strong", {}, "Table Rule Scenarios"),
-          lmn(
-            "button",
-            {
-              type: "button",
-              class: "pop-close",
-              "aria-label": "Close scenarios",
-              do: ({ on }) =>
-                on("click", () => {
-                  store.coachOpen = false;
-                  persistNow();
-                  store.revision += 1;
-                }),
-            },
-            "×",
-          ),
-        ]),
-        lmn(
-          "div",
-          { class: "coach-scenarios" },
-          CASINO_SCENARIOS.map((sc) =>
-            lmn(
-              "button",
-              {
-                type: "button",
-                class: `btn btn-sm ${store.scenarioId === sc.id ? "is-active" : ""}`,
-                "data-scenario-id": sc.id,
-                title: sc.summary,
-                do: ({ on }) =>
-                  on("click", () => {
-                    stopAutoPlay();
-                    store.scenarioId = sc.id;
-                    void dispatch({
-                      type: "scenario",
-                      tableMode: sc.tableMode,
-                      overlays: sc.overlays,
-                      betCents: sc.betCents,
-                      seed: sc.seed,
-                      fixedTop: sc.fixedTop,
-                    });
-                  }),
-              },
-              sc.title,
-            ),
-          ),
-        ),
-        lmn("div", { class: "coach-status is-ok" }, [
-          lmn(
-            "div",
-            { class: "coach-headline" },
-            activeSc ? activeSc.title : "Pick a deterministic table scenario",
-          ),
-          lmn(
-            "div",
-            { class: "coach-body" },
-            activeSc
-              ? activeSc.summary
-              : "Each preset deals through dealer.worker.js with a fresh SHA-256 commitment and sealed hole card.",
-          ),
-        ]),
-        shaChanged
-          ? lmn("div", { class: "coach-sha", "data-ref": "coachShaBox" }, [
-              lmn("strong", {}, "House Canon SHA changed: "),
-              lmn("code", {}, `${snap.baselineSha.slice(0, 8)} -> ${snap.fingerprint.slice(0, 8)}`),
-              lmn(
-                "div",
-                { class: "muted" },
-                "Rule overlays change the compiled canon SHA for ALL seats at this table.",
-              ),
-            ])
-          : "",
-      );
-    } else {
-      coachCard.hidden = true;
-    }
   });
 
   document.addEventListener("click", () => closePopovers());
@@ -2466,7 +2482,7 @@ async function boot() {
       return;
     }
     if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.repeat) return;
-    if (store.uiMode !== "play" || store.busy || store.techSpecId || store.deckOpen) return;
+    if (store.uiMode !== "play" || store.busy || store.techSpecId || store.menuOpen) return;
     const tgt = ev.target instanceof HTMLElement ? ev.target : null;
     if (tgt && (tgt.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(tgt.tagName))) return;
 
@@ -2519,34 +2535,30 @@ async function boot() {
 
   root.replaceChildren(
     lmn("header", { class: "topbar" }, [
-      lmn("div", { class: "brand" }, [
-        brandMark(),
-        lmn("strong", {}, "exert"),
-        lmn("span", { class: "brand-sub" }, "Blackjack"),
-      ]),
-      lmn("div", { class: "top-center" }, [
+      lmn("div", { class: "tb-left" }, [
+        lmn("div", { class: "brand" }, [
+          brandMark(),
+          lmn("strong", {}, "exert"),
+          lmn("span", { class: "brand-sub" }, "Blackjack"),
+        ]),
         lmn("div", { class: "seg-group", role: "group", "aria-label": "View Mode" }, [
           modePlayBtn,
           modeEngineBtn,
         ]),
-        lmn("div", { class: "seg-group", role: "group", "aria-label": "Table Seats" }, [
-          seatsThreeBtn,
-          seatsSoloBtn,
-        ]),
+        lmn(
+          "div",
+          {
+            class: "seg-group tb-seats-desktop",
+            role: "group",
+            "aria-label": "Table Seats",
+          },
+          [seatsThreeBtn, seatsSoloBtn],
+        ),
       ]),
-      lmn("div", { class: "top-right" }, [
-        metaBadge,
-        hintsBtn,
-        deckBtn,
-        scenariosBtn,
-        themeBtn,
-        resetBtn,
-      ]),
+      lmn("div", { class: "top-right" }, [menuToggleBtn, headerMenuPop]),
     ]),
     lmn("main", { class: "stage-wrap" }, [playStage, engineStage]),
     techPopover,
-    deckPopover,
-    coachCard,
   );
 
   await dispatch({

@@ -192,7 +192,7 @@ describe("examples/std52/blackjack Symmetric 4-Pod Compass + Deck Customizer + K
           for (let i = 0; i < 100; i++) {
             const meta = document.querySelector("[data-ref='wasmMeta']")?.textContent ?? "";
             const seats = document.querySelectorAll("[data-ref='playSeats'] .seat-pod").length;
-            if (meta.includes("ABI v2") && meta.includes("Worker FoW") && seats >= 1) return true;
+            if (meta.includes("ABI v2") && meta.includes("sha=") && seats >= 1) return true;
             await new Promise((r) => setTimeout(r, 50));
           }
           throw new Error("Timed out waiting for Blackjack worker boot");
@@ -213,14 +213,33 @@ describe("examples/std52/blackjack Symmetric 4-Pod Compass + Deck Customizer + K
         const idlePlaceholders = document.querySelectorAll(".card-slot").length;
         const feltRect = document.querySelector("[data-ref='casinoFelt']").getBoundingClientRect();
         const dockRect = document.querySelector("[data-ref='playDock']").getBoundingClientRect();
-        const railOnRight = dockRect.left >= feltRect.right - 2;
+        const dockOnBottom = dockRect.top >= feltRect.bottom - 2;
+        const chipsInsideYouPod = Boolean(
+          document.querySelector("[data-seat-id='you'] [data-play-chip='2500']"),
+        );
+        const bankInsideYouPod = Boolean(
+          document.querySelector("[data-seat-id='you'] [data-ref='playBankroll']"),
+        );
+        const noSecondRulesRow = !document.querySelector("[data-ref='playRulesBar']");
+        const noFowUiText = !document.body.innerText.includes("FoW");
+        document.querySelector("[data-ref='feltRulesBtn']").click();
+        await tick(40);
+        const feltRulesOpensMenu =
+          !document.querySelector("[data-ref='headerMenu']")?.hidden &&
+          Boolean(document.querySelector("[data-ref='rulesDetails']")?.open);
+        document.querySelector("[data-ref='menuBtn']").click();
+        await tick(40);
 
         // 4 identical compass pods (Dealer, Ada, Max, You) + 1:1 uniform Shoe
         const dealerRect = document.querySelector("[data-ref='playDealer']").getBoundingClientRect();
         const adaRect = document.querySelector("[data-seat-id='ai_ada']").getBoundingClientRect();
         const maxRect = document.querySelector("[data-seat-id='ai_max']").getBoundingClientRect();
         const youRect = document.querySelector("[data-seat-id='you']").getBoundingClientRect();
+        const autoH = document.querySelector("[data-ref='playBotBtn']")?.getBoundingClientRect().height ?? 0;
+        const speedH = document.querySelector("[data-ref='autoSpeedBtn']")?.getBoundingClientRect().height ?? 99;
+        const footerUniformH = autoH >= 24 && Math.abs(autoH - speedH) <= 1;
         const allPodsSameWidth =
+          dealerRect.width >= 220 &&
           Math.abs(dealerRect.width - youRect.width) <= 2 &&
           Math.abs(adaRect.width - youRect.width) <= 2 &&
           Math.abs(maxRect.width - youRect.width) <= 2;
@@ -232,9 +251,22 @@ describe("examples/std52/blackjack Symmetric 4-Pod Compass + Deck Customizer + K
           youRect.top > dealerRect.bottom &&
           youRect.bottom > adaRect.bottom;
 
-        // Deck Popover: switch to Crimson verso + Large size, verify Shoe scales 1:1, then restore M
-        document.querySelector("[data-ref='deckToggleBtn']").click();
+        // Unified ☰ Menu: verify Hints switch, Theme 3-way, Auto stock, 4 versos, S/M/L & collapsed Scenarios
+        document.querySelector("[data-ref='menuBtn']").click();
         await tick();
+        const menuOpenOk = !document.querySelector("[data-ref='headerMenu']")?.hidden;
+        const hintsSwitchRole = document.querySelector("[data-ref='hintsBtn']")?.getAttribute("role") ?? "";
+        const themeBtnsCount = document.querySelectorAll("[data-ref='themeGroup'] [data-set-theme]").length;
+        const scenariosCollapsed = !document.querySelector("[data-ref='scenariosDetails']")?.open;
+
+        // Auto card stock resolves to obsidian in Dark and ivory in Light (unmasked by styles.css)
+        const darkAutoStock = document.documentElement.getAttribute("data-card-stock");
+        document.querySelector("[data-set-theme='light']").click();
+        await tick(50);
+        const lightAutoStock = document.documentElement.getAttribute("data-card-stock");
+        document.querySelector("[data-set-theme='dark']").click();
+        await tick(50);
+
         document.querySelector("[data-set-verso='amber']").click();
         await tick();
         const swatchEls = [...document.querySelectorAll(".verso-opt")];
@@ -252,11 +284,10 @@ describe("examples/std52/blackjack Symmetric 4-Pod Compass + Deck Customizer + K
         const shoeLargeW = document.querySelector("[data-ref='shoeStack']").getBoundingClientRect().width;
         const largeScaled = shoeLargeW > shoeW + 8;
         document.querySelector("[data-set-size='m']").click();
-        document.querySelector("[data-ref='deckToggleBtn']").click();
         await tick();
 
-        // Deal Reno Double scenario (Hard 12) -> verify equal-height 44px CTAs, no E_*, no double border
-        document.querySelector("[data-ref='coachToggleBtn']").click();
+        // Expand Scenarios inside ☰ Menu -> deal Reno Double scenario (Hard 12)
+        document.querySelector("[data-ref='scenariosBtn']").click();
         await tick();
         document.querySelector("[data-scenario-id='reno_double_block']").click();
         await tick(260);
@@ -309,7 +340,19 @@ describe("examples/std52/blackjack Symmetric 4-Pod Compass + Deck Customizer + K
         );
 
         return {
-          idlePlaceholders, railOnRight, allPodsSameWidth, shoeMatchesDealer, compassDesktop,
+          idlePlaceholders, dockOnBottom,
+          chipsInsideYouPod,
+          bankInsideYouPod,
+          noSecondRulesRow,
+          noFowUiText,
+          feltRulesOpensMenu, footerUniformH,
+          allPodsSameWidth, shoeMatchesDealer, compassDesktop,
+          menuOpenOk,
+          hintsSwitchRole,
+          themeBtnsCount,
+          scenariosCollapsed,
+          darkAutoStock,
+          lightAutoStock,
           swatchesDistinct,
           versoApplied, largeScaled, hiddenHole,
           svgCardsOk, doubleDisabled, noDoubleBorder,
@@ -319,7 +362,21 @@ describe("examples/std52/blackjack Symmetric 4-Pod Compass + Deck Customizer + K
       })()`);
 
       assert.ok(part1.idlePlaceholders >= 8);
-      assert.equal(part1.railOnRight, true);
+      assert.equal(part1.dockOnBottom, true, "Slim dock must sit at bottom matching Rummy");
+      assert.equal(part1.chipsInsideYouPod, true, "Chip rack must live inside You pod");
+      assert.equal(part1.bankInsideYouPod, true, "Bankroll must live inside You pod");
+      assert.equal(part1.noSecondRulesRow, true, "2nd header rules row must be removed");
+      assert.equal(part1.noFowUiText, true, "Play UI must not render FoW labels");
+      assert.equal(
+        part1.feltRulesOpensMenu,
+        true,
+        "Center-felt rules pill must open ☰ Menu -> House Rules",
+      );
+      assert.equal(
+        part1.footerUniformH,
+        true,
+        "Auto & 1x footer buttons must have identical height",
+      );
       assert.equal(
         part1.allPodsSameWidth,
         true,
@@ -332,6 +389,16 @@ describe("examples/std52/blackjack Symmetric 4-Pod Compass + Deck Customizer + K
         true,
         "All 4 verso swatches must keep distinct colors & 1 motif even when Amber is active",
       );
+      assert.equal(part1.menuOpenOk, true, "☰ Menu must open on click");
+      assert.equal(part1.hintsSwitchRole, "switch", "Hints must render as a switch");
+      assert.equal(part1.themeBtnsCount, 3, "Theme must offer Light/System/Dark");
+      assert.equal(part1.scenariosCollapsed, true, "Scenarios <details> must start collapsed");
+      assert.equal(
+        part1.darkAutoStock,
+        "obsidian",
+        "Auto card stock must resolve to obsidian in Dark",
+      );
+      assert.equal(part1.lightAutoStock, "ivory", "Auto card stock must resolve to ivory in Light");
       assert.equal(part1.versoApplied, "crimson");
       assert.equal(part1.largeScaled, true);
       assert.equal(part1.hiddenHole, 1);
@@ -376,15 +443,17 @@ describe("examples/std52/blackjack Symmetric 4-Pod Compass + Deck Customizer + K
 
       const part2 = await evalExpr(`(async () => {
         const tick = (ms = 80) => new Promise((r) => setTimeout(r, ms));
-        // Deck popover hides Size selector on mobile
-        document.querySelector("[data-ref='deckToggleBtn']").click();
+        const headerH = Math.round(document.querySelector(".topbar").getBoundingClientRect().height);
+        const desktopSeatsHidden =
+          getComputedStyle(document.querySelector(".tb-seats-desktop")).display === "none";
+        // Unified ☰ Menu hides desktop S/M/L Size selector on mobile
+        document.querySelector("[data-ref='menuBtn']").click();
         await tick();
         const sizeHiddenMobile =
           getComputedStyle(document.querySelector("[data-ref='deckSizeSec']")).display === "none";
-        document.querySelector("[data-ref='deckToggleBtn']").click();
+        // Deal 5-CTA scenario via collapsed Scenarios <details> inside ☰ Menu
+        document.querySelector("[data-ref='scenariosBtn']").click();
         await tick();
-
-        // Deal 5-CTA scenario on 390px -> verify 1 single row
         document.querySelector("[data-scenario-id='reno_double_block']").click();
         await tick(180);
         const mobBtns = [...document.querySelectorAll("[data-ref='playActions'] .play-act-btn")];
@@ -392,9 +461,13 @@ describe("examples/std52/blackjack Symmetric 4-Pod Compass + Deck Customizer + K
         const mobileSingleRowCta =
           mobBtns.length === 5 && mobTops.every((t) => Math.abs(t - mobTops[0]) <= 2);
 
-        document.querySelector("[data-ref='seatsThreeBtn']").click();
+        // Switch back to 3-Seat from mobile menu seat row
+        document.querySelector("[data-ref='menuBtn']").click();
+        await tick();
+        document.querySelector("[data-menu-seats='three']").click();
         await tick(120);
         const noHorizontalOverflow = document.documentElement.scrollWidth <= window.innerWidth + 1;
+        const mobDealerW = document.querySelector("[data-ref='playDealer']").getBoundingClientRect().width;
         const youRect = document.querySelector(".seat-pod.is-you").getBoundingClientRect();
         const adaRect = document.querySelector("[data-seat-id='ai_ada']").getBoundingClientRect();
         const youBelowAiOnMobile = youRect.top >= adaRect.bottom - 4 && youRect.width > adaRect.width + 40;
@@ -410,9 +483,19 @@ describe("examples/std52/blackjack Symmetric 4-Pod Compass + Deck Customizer + K
         await tick(80);
         const badBanner = document.querySelector("[data-ref='loadErrorBanner']")?.textContent ?? "";
 
-        return { sizeHiddenMobile, mobileSingleRowCta, noHorizontalOverflow, youBelowAiOnMobile, badBanner };
+        return { headerH, desktopSeatsHidden, sizeHiddenMobile, mobileSingleRowCta, noHorizontalOverflow, mobDealerW,
+          youBelowAiOnMobile, badBanner };
       })()`);
 
+      assert.ok(
+        part2.headerH <= 56,
+        `Mobile header must stay single-row compact (got ${part2.headerH}px)`,
+      );
+      assert.equal(
+        part2.desktopSeatsHidden,
+        true,
+        "Desktop seat switcher must hide into ☰ Menu on 390px mobile",
+      );
       assert.equal(
         part2.sizeHiddenMobile,
         true,
@@ -420,6 +503,10 @@ describe("examples/std52/blackjack Symmetric 4-Pod Compass + Deck Customizer + K
       );
       assert.equal(part2.mobileSingleRowCta, true, "All 5 mobile CTAs must sit on 1 single row");
       assert.equal(part2.noHorizontalOverflow, true);
+      assert.ok(
+        part2.mobDealerW >= 200,
+        `Mobile Dealer pod must not collapse (got ${part2.mobDealerW}px)`,
+      );
       assert.equal(part2.youBelowAiOnMobile, true);
       assert.match(part2.badBanner, /E_OVERLAY_KIND/);
       assert.deepEqual(errors, [], `Unexpected browser errors: ${errors.join("; ")}`);

@@ -366,16 +366,94 @@ export function paintCardFront(frontEl, code) {
 }
 
 /**
- * Render stock-aware card-back (verso).
- * @param {boolean} showFowTag
+ * Render stock-aware card-back (verso). Unpeekable state is implicit in the sealed verso.
+ * @param {boolean} [_sealed]
  */
-export function createVersoFace(showFowTag) {
+export function createVersoFace(_sealed = false) {
   return lmn("div", { class: "card-face card-back" }, [
-    lmn("div", { class: "verso-frame" }, [
-      lmn("div", { class: "verso-motif" }, [versoMotifSvg()]),
-      showFowTag ? lmn("span", { class: "verso-fow" }, "FoW") : "",
-    ]),
+    lmn("div", { class: "verso-frame" }, [lmn("div", { class: "verso-motif" }, [versoMotifSvg()])]),
   ]);
+}
+
+/**
+ * Render a 1:1 card-sized sealed verso stack with a live ×N card-count pill.
+ * Scales automatically with `--card-w` (Size: S | M | L).
+ * @param {number} count
+ * @param {string} [extraClass]
+ * @param {string} [title]
+ */
+export function createVersoCountCard(
+  count,
+  extraClass = "",
+  title = "Cards in hand (sealed in dealer.worker.js)",
+) {
+  return lmn(
+    "div",
+    {
+      class: `verso-count-card ${extraClass}`.trim(),
+      title,
+    },
+    [createVersoFace(), lmn("span", { class: "verso-count-badge opp-card-num" }, `×${count}`)],
+  );
+}
+
+const MINI_SUIT_GLYPH = /** @type {Record<string, string>} */ ({
+  S: "♠",
+  H: "♥",
+  D: "♦",
+  C: "♣",
+});
+
+/**
+ * Format a 2-char std52 wire code (e.g. "TC") into human text ("10♣").
+ * @param {string} code
+ */
+export function formatCardLabel(code) {
+  const c = String(code ?? "").trim();
+  if (c.length < 2) return c;
+  const r = c[0] === "T" ? "10" : c[0];
+  return `${r}${MINI_SUIT_GLYPH[c[1]] ?? c[1]}`;
+}
+
+/**
+ * Render an inline colored mini card badge ([10♣], [Q♥]).
+ * @param {string} code
+ */
+export function renderCardBadge(code) {
+  const c = String(code ?? "").trim();
+  if (c.length < 2) return lmn("span", { class: "card-mini is-blk" }, c);
+  const r = c[0] === "T" ? "10" : c[0];
+  const suit = c[1];
+  const sym = MINI_SUIT_GLYPH[suit] ?? suit;
+  const isRed = suit === "H" || suit === "D";
+  return lmn(
+    "span",
+    {
+      class: `card-mini ${isRed ? "is-red" : "is-blk"}`,
+      "data-card-badge": c,
+      "data-suit": suit,
+    },
+    [r, lmn("span", { class: "cm-suit" }, sym)],
+  );
+}
+
+/**
+ * Convert plain text containing std52 wire codes (e.g. "Hit TC · Bust") into inline nodes with colored badges.
+ * @param {string} text
+ * @returns {Array<string | HTMLElement>}
+ */
+export function renderCardText(text) {
+  const raw = String(text ?? "");
+  const parts = raw.split(/\b([A2-9TJQK][SHDC])\b/g);
+  /** @type {Array<string | HTMLElement>} */
+  const out = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
+    if (!part) continue;
+    if (i % 2 === 1) out.push(renderCardBadge(part));
+    else out.push(part);
+  }
+  return out;
 }
 
 /**
@@ -397,9 +475,9 @@ export function createCardEl(code, size, handCounter, startFaceDown) {
       class: `bj-card is-${size} ${revealedNow ? "is-revealed" : ""}`,
       "data-card": isHidden ? "hidden" : code,
       "data-hand": String(handCounter),
-      title: isHidden ? "Sealed inside dealer.worker.js (Fog of War)" : code,
+      title: isHidden ? "Face-down card (sealed in dealer.worker.js)" : formatCardLabel(code),
     },
-    [lmn("div", { class: "card-inner" }, [createVersoFace(isHidden), frontEl])],
+    [lmn("div", { class: "card-inner" }, [createVersoFace(), frontEl])],
   );
 }
 
@@ -725,39 +803,4 @@ export function renderDeckControls(cfg) {
   );
 
   return rows;
-}
-
-/**
- * Render the Deck Appearance popover body (kept for Blackjack compatibility).
- * @param {{
- *   cardSize: "s" | "m" | "l",
- *   cardVerso: "navy" | "crimson" | "emerald" | "amber",
- *   cardStock?: "auto" | "ivory" | "obsidian",
- *   cardFace?: "corner" | "split",
- *   deckColors?: "2" | "4",
- *   onSize: (sz: "s" | "m" | "l") => void,
- *   onVerso: (v: "navy" | "crimson" | "emerald" | "amber") => void,
- *   onStock?: (s: "auto" | "ivory" | "obsidian") => void,
- *   onFace?: (f: "corner" | "split") => void,
- *   onColors?: (c: "2" | "4") => void,
- *   onClose: () => void,
- * }} cfg
- */
-export function renderDeckPopoverBody(cfg) {
-  return [
-    lmn("div", { class: "pop-head" }, [
-      lmn("strong", {}, "Deck Appearance"),
-      lmn(
-        "button",
-        {
-          type: "button",
-          class: "pop-close",
-          "aria-label": "Close deck menu",
-          do: ({ on }) => on("click", cfg.onClose),
-        },
-        "×",
-      ),
-    ]),
-    ...renderDeckControls(cfg),
-  ];
 }

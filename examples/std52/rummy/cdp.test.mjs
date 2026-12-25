@@ -206,26 +206,42 @@ describe("examples/std52/rummy Top-Down 4P + Remi Indonesia + Stack Dig + FoW + 
 
       // 1. Verify 4P default, 3 opponent summary tiles (no hidden card backs), Race to 500 (4 rows)
       const initState = await evalJs(`
+          document.querySelector("[data-ref='feltRulesBtn']").click();
+          await new Promise((r) => setTimeout(r, 40));
+          const rulesOpenedByFeltPill =
+            !document.querySelector("[data-ref='headerMenu']")?.hidden &&
+            Boolean(document.querySelector("[data-ref='rulesDetails']")?.open);
           return {
+            rulesOpenedByFeltPill,
             oppPods: document.querySelectorAll(".opp-pod").length,
             oppHiddenCards: document.querySelectorAll(".opp-pod .bj-card").length,
             raceRows: document.querySelectorAll("[data-ref='raceLeaderboard'] .race-row").length,
             remiActive: document.querySelector("[data-preset='remi']")?.classList.contains("is-active"),
             digStrictActive: document.querySelector("[data-dig-mode='strict']")?.classList.contains("is-active"),
             shaInitial: document.querySelector("[data-ref='metaChip']")?.textContent ?? "",
+            noFowUiText: !document.body.innerText.includes("FoW"),
           };
         `);
+      assert.equal(
+        initState.rulesOpenedByFeltPill,
+        true,
+        "Center-felt rules pill must open ☰ Menu -> House Rules",
+      );
       assert.equal(initState.oppPods, 3, "4P default should show 3 opponent summary tiles");
       assert.equal(initState.oppHiddenCards, 0, "Opponent tiles must not render hidden card rows");
       assert.equal(initState.raceRows, 4, "Race to 500 must show 4 seats");
       assert.equal(initState.remiActive, true, "Remi Indonesia should be default preset");
       assert.equal(initState.digStrictActive, true, "Stack Dig should default to Strict");
+      assert.equal(initState.noFowUiText, true, "Play UI must not display FoW pills or labels");
 
-      // 2. Toggle Dig Off -> verify compiled SHA changes, then restore Strict
+      // 2. Toggle Dig Off inside ☰ Menu -> House Rules -> verify compiled SHA changes, then close menu
       const shaOff = await evalJs(`
           document.querySelector("[data-dig-mode='off']").click();
           await new Promise((r) => setTimeout(r, 140));
-          return document.querySelector("[data-ref='metaChip']")?.textContent ?? "";
+          const nextSha = document.querySelector("[data-ref='metaChip']")?.textContent ?? "";
+          document.querySelector("[data-ref='menuBtn']").click();
+          await new Promise((r) => setTimeout(r, 40));
+          return nextSha;
         `);
       assert.notEqual(
         shaOff,
@@ -469,8 +485,12 @@ describe("examples/std52/rummy Top-Down 4P + Remi Indonesia + Stack Dig + FoW + 
               : rtlSlots.length === 1 && Number(getComputedStyle(rtlSlots[0]).zIndex) >= 1;
           const spriteMounted = Boolean(document.getElementById("std52-sprite"));
           const hasCardMiniBadges = document.querySelectorAll(".card-mini").length > 0;
-          const cardBoxHeight =
-            document.querySelector(".opp-card-box")?.getBoundingClientRect().height ?? 0;
+          const oppCardRectM = document.querySelector(".opp-card-box")?.getBoundingClientRect();
+          const youCardRectM = document.querySelector(".hand-card-btn .bj-card")?.getBoundingClientRect();
+          const cardBoxHeight = oppCardRectM?.height ?? 0;
+          const oppMatchesYouSize =
+            Boolean(oppCardRectM && youCardRectM) &&
+            Math.abs((oppCardRectM?.width ?? 0) - (youCardRectM?.width ?? 999)) <= 2;
           clickSeats("3P");
           await wait(() =>
             Boolean(
@@ -595,6 +615,7 @@ describe("examples/std52/rummy Top-Down 4P + Remi Indonesia + Stack Dig + FoW + 
             hasInlineRtl,
             hasCardMiniBadges,
             cardBoxHeight,
+            oppMatchesYouSize,
             has3pCorners,
             has2pTop,
           };
@@ -687,8 +708,13 @@ describe("examples/std52/rummy Top-Down 4P + Remi Indonesia + Stack Dig + FoW + 
         "Colored suit mini-badges (.card-mini) must render",
       );
       assert.ok(
-        rtlCompassCheck.cardBoxHeight >= 46,
-        `Opponent card-count box must be >= 3rem tall (got ${rtlCompassCheck.cardBoxHeight}px)`,
+        rtlCompassCheck.cardBoxHeight >= 90,
+        `Opponent ×N verso card must render at full card height (got ${rtlCompassCheck.cardBoxHeight}px)`,
+      );
+      assert.equal(
+        rtlCompassCheck.oppMatchesYouSize,
+        true,
+        "Opponent ×N verso card width must match You hand card width (respects S/M/L card size)",
       );
       assert.equal(
         rtlCompassCheck.has3pCorners,
